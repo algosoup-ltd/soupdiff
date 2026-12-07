@@ -27,6 +27,8 @@ dev port="4173":
 cli fileA fileB *args:
   node packages/cli/dist/bin.js "{{fileA}}" "{{fileB}}" {{args}}
 
-# Run reproducible empirical benchmark comparing soupdiff against naive line diffing
+# Run reproducible ground-truth Precision / Recall / F1 evaluation vs naive baseline
 bench: build
   pnpm exec tsx benchmarks/runBench.ts
+
+eval: bench
