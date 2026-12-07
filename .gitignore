@@ -6,3 +6,7 @@ dist/
 .env.*
 coverage/
 README.local.md
+benchmarks/whitepaper/corpus/
+benchmarks/whitepaper/results/
+__pycache__/
+*.pyc

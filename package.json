@@ -11,6 +11,7 @@
     "dev": "pnpm --filter @algosoup/soupdiff-labs-demo dev"
   },
   "devDependencies": {
+    "pdf-lib": "^1.17.1",
     "tsx": "^4.19.4",
     "typescript": "^5.8.3",
     "vitest": "^3.1.3"

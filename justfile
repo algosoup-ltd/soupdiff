@@ -36,3 +36,8 @@ eval: bench
 # Score soupdiff head-to-head against OSS rivals JSON output (kdyy88/diff, JoshData/pdf-diff, vslavik/diff-pdf)
 bench-oss rivals_json: build
   pnpm exec tsx benchmarks/compareOss.ts "{{rivals_json}}"
+
+# Generate & run the 24-archetype, 321-edit, 4-producer whitepaper benchmark corpus
+bench-whitepaper: build
+  pnpm exec tsx benchmarks/whitepaper/generateCorpus.ts
+  pnpm exec tsx benchmarks/whitepaper/runWhitepaperBench.ts
