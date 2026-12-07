@@ -4,6 +4,7 @@ export type FindingCategory =
   | "TABLE_CELL"
   | "TABLE_ROW"
   | "CLAUSE_MOVED"
+  | "CLAUSE_RENUMBERED"
   | "TEXT_EDIT"
   | "VISUAL_REGION";
 
@@ -48,6 +49,8 @@ export interface RedlineFinding {
   anchorA?: SeamAnchor;
   /** For pure deletions (boxesB empty), exact seam on Document B where the removed content used to sit. */
   anchorB?: SeamAnchor;
+  /** For grouped renumbering cascades (R4), individual shifted clause labels e.g. ["2.2 → 2.3", "2.3 → 2.4"]. */
+  renumberedItems?: string[];
 }
 
 export type ReadabilityCode =
@@ -69,6 +72,7 @@ export interface PdfRedlineSummary {
   substantiveTextChanges: number;
   tableChanges: number;
   movedClauses: number;
+  renumberedClauses: number;
   ignoredPaginationNoiseItems: number;
 }
 

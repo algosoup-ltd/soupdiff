@@ -27,10 +27,10 @@
     "generate:samples": "tsx test/fixtures/generateDemoSamples.ts"
   },
   "dependencies": {
+    "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^4.10.38"
   },
   "devDependencies": {
-    "pdf-lib": "^1.17.1",
     "vitest": "^3.1.3"
   }
 }

@@ -4,12 +4,14 @@ import type {
   ScrollSyncAnchor,
   SeamAnchor,
 } from "../types/index.js";
+import { groupRenumberingEvents, type RenumberingEvent } from "./RenumberingGrouper.js";
 import { classifyEdit } from "./SemanticEscalator.js";
 import { diffTokens, resolveSpansToPageBoxes } from "./TokenDiffer.js";
 
 export interface ParagraphDiffResult {
   findings: Omit<RedlineFinding, "id">[];
   syncAnchors: ScrollSyncAnchor[];
+  renumberedClauses: number;
 }
 
 function seamAfterBlock(block: ParagraphBlock): SeamAnchor | undefined {
@@ -180,8 +182,9 @@ export function diffParagraphBlocks(
   }
 
   const findings: Omit<RedlineFinding, "id">[] = [];
+  const renumberingEvents: RenumberingEvent[] = [];
 
-  // Emit diffs for every matched pair that either moved or changed tokens.
+  // Emit diffs for every matched pair that either moved, renumbered, or changed body tokens.
   for (const p of orderedByA) {
     const a = blocksA[p.idxA]!;
     const b = blocksB[p.idxB]!;
@@ -189,14 +192,18 @@ export function diffParagraphBlocks(
 
     if (p.exactFull && !isMoved) continue;
 
-    const clauseTag =
-      a.headingPrefix && b.headingPrefix && a.headingPrefix !== b.headingPrefix
-        ? `Clause ${a.headingPrefix} → ${b.headingPrefix}`
-        : a.headingPrefix
-          ? `Clause ${a.headingPrefix}`
-          : b.headingPrefix
-            ? `Clause ${b.headingPrefix}`
-            : `Paragraph p.${a.pageRange[0] + 1}`;
+    const prefixChanged =
+      a.headingPrefix !== undefined &&
+      b.headingPrefix !== undefined &&
+      a.headingPrefix !== b.headingPrefix;
+
+    const clauseTag = prefixChanged
+      ? `Clause ${a.headingPrefix} → ${b.headingPrefix}`
+      : a.headingPrefix
+        ? `Clause ${a.headingPrefix}`
+        : b.headingPrefix
+          ? `Clause ${b.headingPrefix}`
+          : `Paragraph p.${a.pageRange[0] + 1}`;
 
     if (isMoved) {
       findings.push({
@@ -211,16 +218,28 @@ export function diffParagraphBlocks(
       });
     }
 
-    // Strip leading clause number before inner token diff if this was a moved/renumbered clause,
-    // so we don't report "6.2 -> 7.1" as a fake numeric value edit on top of CLAUSE_MOVED.
+    // Always strip leading clause number when prefix changed (moved OR renumbered cascade),
+    // so "2.2 -> 2.3" never masquerades as a HIGH financial numeric edit while inner body
+    // edits inside a renumbered clause are still caught 100%.
     let offsetA = 0;
     let offsetB = 0;
-    if (isMoved && a.headingPrefix && b.headingPrefix && a.headingPrefix !== b.headingPrefix) {
+    if (prefixChanged) {
       offsetA = a.text.match(LEADING_NUM_RE)?.[0].length ?? 0;
       offsetB = b.text.match(LEADING_NUM_RE)?.[0].length ?? 0;
     }
 
     const hunks = diffTokens(a.text.slice(offsetA), b.text.slice(offsetB));
+
+    if (!isMoved && prefixChanged) {
+      renumberingEvents.push({
+        fromPrefix: a.headingPrefix!,
+        toPrefix: b.headingPrefix!,
+        boxesA: resolveSpansToPageBoxes(a.spans, [0, Math.max(1, offsetA)]),
+        boxesB: resolveSpansToPageBoxes(b.spans, [0, Math.max(1, offsetB)]),
+        bodyUnchanged: hunks.length === 0,
+      });
+    }
+
     for (const h of hunks) {
       const rangeA: [number, number] | undefined = h.rangeA
         ? [h.rangeA[0] + offsetA, h.rangeA[1] + offsetA]
@@ -245,6 +264,9 @@ export function diffParagraphBlocks(
       });
     }
   }
+
+  const groupedRenumbering = groupRenumberingEvents(renumberingEvents);
+  findings.push(...groupedRenumbering.findings);
 
   // Build monotonic scroll-sync anchors from matched, non-moved blocks.
   const syncAnchors: ScrollSyncAnchor[] = [];
@@ -334,5 +356,9 @@ export function diffParagraphBlocks(
     });
   });
 
-  return { findings, syncAnchors };
+  return {
+    findings,
+    syncAnchors,
+    renumberedClauses: groupedRenumbering.totalRenumbered,
+  };
 }

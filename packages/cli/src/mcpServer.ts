@@ -1,12 +1,12 @@
-import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { readFile, writeFile } from "node:fs/promises";
+import { basename, resolve } from "node:path";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
-import { comparePdfs } from "@algosoup/soupdiff";
+import { comparePdfs, exportRedlinePdf } from "@algosoup/soupdiff";
 import { z } from "zod";
 
 const CompareArgsSchema = z.object({
@@ -14,6 +14,8 @@ const CompareArgsSchema = z.object({
   pathB: z.string().min(1, "pathB is required"),
   severityFilter: z.enum(["ALL", "HIGH", "MEDIUM"]).optional().default("ALL"),
   suppressMargins: z.boolean().optional().default(true),
+  outputPdfPath: z.string().optional(),
+  includeCoverSheet: z.boolean().optional().default(true),
 });
 
 export function createSoupDiffMcpServer(): Server {
@@ -48,6 +50,14 @@ export function createSoupDiffMcpServer(): Server {
               type: "boolean",
               description: "Suppress repeating headers/footers/page numbers (default true).",
             },
+            outputPdfPath: {
+              type: "string",
+              description: "Optional local file path to write an annotated Redline PDF binary.",
+            },
+            includeCoverSheet: {
+              type: "boolean",
+              description: "Include Page 1 executive summary cover sheet when writing outputPdfPath (default true).",
+            },
           },
           required: ["pathA", "pathB"],
         },
@@ -71,15 +81,28 @@ export function createSoupDiffMcpServer(): Server {
       };
     }
 
-    const { pathA, pathB, severityFilter, suppressMargins } = parsed.data;
+    const { pathA, pathB, severityFilter, suppressMargins, outputPdfPath, includeCoverSheet } =
+      parsed.data;
     try {
       const [bufA, bufB] = await Promise.all([
         readFile(resolve(pathA)),
         readFile(resolve(pathB)),
       ]);
-      const report = await comparePdfs(new Uint8Array(bufA), new Uint8Array(bufB), {
+      const bytesB = new Uint8Array(bufB);
+      const report = await comparePdfs(new Uint8Array(bufA), bytesB, {
         suppressMargins,
       });
+
+      let exportedRedlinePdfPath: string | undefined;
+      if (outputPdfPath && report.status === "OK") {
+        const redlineBytes = await exportRedlinePdf(bytesB, report, {
+          includeCoverSheet,
+          fileNameA: basename(pathA),
+          fileNameB: basename(pathB),
+        });
+        exportedRedlinePdfPath = resolve(outputPdfPath);
+        await writeFile(exportedRedlinePdfPath, redlineBytes);
+      }
 
       const filteredFindings =
         severityFilter === "HIGH"
@@ -96,6 +119,7 @@ export function createSoupDiffMcpServer(): Server {
               {
                 ...report,
                 findings: filteredFindings,
+                ...(exportedRedlinePdfPath ? { exportedRedlinePdfPath } : {}),
               },
               null,
               2,

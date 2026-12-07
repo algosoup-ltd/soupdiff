@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
-import { comparePdfs } from "@algosoup/soupdiff";
+import { readFile, writeFile } from "node:fs/promises";
+import { basename, resolve } from "node:path";
+import { comparePdfs, exportRedlinePdf } from "@algosoup/soupdiff";
 import { formatTerminalReport } from "./formatTerminal.js";
 import { runMcpStdioServer } from "./mcpServer.js";
 
@@ -13,6 +13,8 @@ Usage:
 
 Options:
   --json             Emit machine-readable PdfRedlineReport JSON to stdout
+  --out <path.pdf>   Export annotated Redline PDF with native highlight & comment annotations
+  --no-cover         Omit the Page 1 executive summary cover sheet when using --out
   --fail-on-high     Exit 1 only when HIGH-risk numeric/modal changes exist (default: exit 1 on any diff)
   --no-margins       Disable repeating header/footer suppression
   --mcp              Start Model Context Protocol stdio server exposing compare_pdfs
@@ -40,7 +42,22 @@ async function main(): Promise<void> {
   const jsonMode = args.includes("--json");
   const failOnHigh = args.includes("--fail-on-high");
   const suppressMargins = !args.includes("--no-margins");
-  const positional = args.filter((a) => !a.startsWith("-"));
+  const includeCoverSheet = !args.includes("--no-cover");
+
+  let outPdfPath: string | undefined;
+  const positional: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "--out") {
+      outPdfPath = args[++i];
+      if (!outPdfPath) {
+        process.stderr.write("Error: --out requires a target PDF file path.\n");
+        process.exit(2);
+      }
+    } else if (!a.startsWith("-")) {
+      positional.push(a);
+    }
+  }
 
   if (positional.length !== 2) {
     process.stderr.write("Error: provide exactly two PDF paths (<v1.pdf> <v2.pdf>), or pass --mcp.\n");
@@ -58,9 +75,22 @@ async function main(): Promise<void> {
     process.exit(2);
   }
 
-  const report = await comparePdfs(new Uint8Array(bufA), new Uint8Array(bufB), {
+  const bytesB = new Uint8Array(bufB);
+  const report = await comparePdfs(new Uint8Array(bufA), bytesB, {
     suppressMargins,
   });
+
+  if (outPdfPath && report.status === "OK") {
+    const redlineBytes = await exportRedlinePdf(bytesB, report, {
+      includeCoverSheet,
+      fileNameA: basename(fileA),
+      fileNameB: basename(fileB),
+    });
+    await writeFile(resolve(outPdfPath), redlineBytes);
+    if (!jsonMode) {
+      process.stderr.write(`Wrote annotated redline PDF -> ${resolve(outPdfPath)}\n`);
+    }
+  }
 
   if (jsonMode) {
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);

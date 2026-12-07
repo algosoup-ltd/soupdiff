@@ -33,7 +33,8 @@ soupdiff/
 
 ```bash
 pnpm install
-just verify         # regenerates 5 PDF demo pairs, typechecks, runs all tests, builds everything
+just verify         # regenerates 5 PDF demo pairs, builds, typechecks, runs all 17 tests
+just bench          # runs empirical comparison vs naive line diffing across all archetypes
 just dev            # launches local preview at http://127.0.0.1:4173
 ```
 
@@ -42,6 +43,7 @@ just dev            # launches local preview at http://127.0.0.1:4173
 ```bash
 node packages/cli/dist/bin.js v1.pdf v2.pdf
 node packages/cli/dist/bin.js v1.pdf v2.pdf --json --fail-on-high
+node packages/cli/dist/bin.js v1.pdf v2.pdf --out redline.pdf          # annotated PDF + cover sheet
 ```
 
 Exit codes: `0` = no substantive diffs (or below `--fail-on-high`), `1` = diffs found, `2` = unreadable/encrypted/scanned input.
@@ -77,22 +79,22 @@ const report = await comparePdfs(
 - **LogicalDocument:** Checkpoint 2 — margin-filtered, column-ordered, stitched `ParagraphBlock` and `TableBlock` graph carrying exact character-to-PDF-rect `TextSpanRef` maps.
 - **PdfRedlineReport:** Final deterministic output shared verbatim across library, CLI, MCP, and browser viewer.
 
-## Behaviour Contract (`v0.1`)
+## Behaviour Contract (`v0.2`)
 
 - **`R1` Reflow immunity:** Inserting a Page-1 clause shifting downstream pages produces zero false-positive diffs on shifted pages.
 - **`R2` Margin suppression:** Repeating headers, footers (`Page X of Y`), and revision bands are suppressed on multi-page PDFs while 1-page documents never lose top/bottom body text.
 - **`R3` Two-column & hyphenation:** Joint-anchored XY-cut reads columns in true order and stitches hyphenated line breaks (`indemni-\nfication`) without spurious edits.
-- **`R4` Moved clauses:** Bipartite similarity detects moved clauses (e.g. `Clause 6.2 → 7.1`) and surfaces inner token edits cleanly.
-- **`T1` Row-keyed 2D tables:** Aligns rows by semantic key + column header so inserting rows does not cascade across lower rows.
+- **`R4` Moved clauses & renumbering cascades:** Bipartite similarity detects moved clauses (`Clause 6.2 → 7.1`) and collapses consecutive clause-renumbering shifts (`2.2–2.8 → 2.3–2.9`) into a single `LOW` group while still surfacing any inner text/numeric edits.
+- **`T1 / T2` Bordered, borderless & split multi-page tables:** Detects both vector-bordered and whitespace-aligned borderless tables, stitches multi-page tables across page breaks (suppressing repeated headers), and aligns rows by semantic key + column header.
 - **`T3` Semantic escalation:** Numeric, currency, percentage, date, unit, and modal/negation flips (`shall → shall not`, `must → should`) always escalate to `HIGH`.
 - **`V2` Honest failure:** Image-only scanned PDFs (`SCANNED_LOW_TEXT_LAYER`), encrypted PDFs (`ENCRYPTED_UNREADABLE`), and corrupt bytes (`CORRUPT_PDF`) fail loudly instead of reporting `"0 changes"`.
-- **`I1 / I3` Zero-egress & parity:** Browser mode sends `0 bytes` externally; library, CLI, MCP, and browser viewer emit identical `PdfRedlineReport` findings.
+- **`I1 / I3 / I4` Zero-egress, Redline PDF export & parity:** Browser mode sends `0 bytes` externally; library, CLI (`--out`), MCP (`outputPdfPath`), and browser viewer emit identical `PdfRedlineReport` findings and annotated Redline PDFs with native `/Annot` comments.
 
 ## Decisions & Scope Laws
 
 - **Extractor seam (`PdfExtractor`):** `pdfjs-dist` ships as default for zero-native-build Node + Browser parity; PDFium WASM stays a 1-file adapter swap if future CID-font torture tests need it.
 - **Joint-anchored column detection (Candidate C):** Vertical column gutters are estimated jointly across `v1` and `v2` so borderline spacing shifts never cause asymmetric layout drift.
-- **Deferred to `v1.0`:** Non-text image/seal SSIM (`V1`), split multi-page table continuation (`T2`), annotated binary PDF export (`pdf-lib`), and Docker REST API wrapper.
+- **Deferred to Batch 2B (`v1.0`):** Local non-text image/seal SSIM (`V1`), 100+ page canvas virtualisation (`I2`), and optional Docker REST API (`packages/server`).
 
 ## License
 

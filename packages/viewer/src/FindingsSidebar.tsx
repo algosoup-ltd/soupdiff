@@ -39,6 +39,8 @@ function categoryLabel(f: RedlineFinding): string {
       return "HIGH · MODAL";
     case "CLAUSE_MOVED":
       return "MOVED CLAUSE";
+    case "CLAUSE_RENUMBERED":
+      return "LOW · RENUMBERED";
     case "TABLE_ROW":
       return f.boxesA.length === 0 ? "TABLE · +ROW" : "TABLE · -ROW";
     case "TABLE_CELL":
@@ -369,6 +371,39 @@ export function FindingsSidebar({
                     >
                       {f.afterText.slice(0, 44)}
                     </span>
+                  </div>
+                )}
+
+                {f.renumberedItems && f.renumberedItems.length > 0 && (
+                  <div
+                    className="sd-mono"
+                    style={{
+                      display: "flex",
+                      flexWrap: "wrap",
+                      gap: "4px",
+                      marginTop: "6px",
+                      fontSize: "10.5px",
+                    }}
+                  >
+                    {f.renumberedItems.slice(0, 6).map((item, idx) => (
+                      <span
+                        key={idx}
+                        style={{
+                          padding: "1px 5px",
+                          borderRadius: "3px",
+                          background: "var(--sd-paper-mute)",
+                          border: "1px solid var(--sd-hairline)",
+                          color: "var(--sd-quiet)",
+                        }}
+                      >
+                        {item}
+                      </span>
+                    ))}
+                    {f.renumberedItems.length > 6 && (
+                      <span style={{ color: "var(--sd-quiet)", alignSelf: "center" }}>
+                        +{f.renumberedItems.length - 6} more
+                      </span>
+                    )}
                   </div>
                 )}
 

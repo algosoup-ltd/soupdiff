@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { RedlineFinding } from "@algosoup/soupdiff";
+import { exportRedlinePdf, type RedlineFinding } from "@algosoup/soupdiff";
 import { ComparisonBar } from "./ComparisonBar.js";
 import {
   DiffConnectorsOverlay,
@@ -89,6 +89,7 @@ export function SoupDiffWorkbench({
   const [hoveredFindingId, setHoveredFindingId] = useState<string | null>(null);
   const [pixelStats, setPixelStats] = useState<{ redPages: number; totalPages: number } | null>(null);
   const [redrawTick, setRedrawTick] = useState<number>(0);
+  const [isExportingPdf, setIsExportingPdf] = useState<boolean>(false);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const paneARef = useRef<PaneGeometryAccess | null>(null);
@@ -242,6 +243,29 @@ export function SoupDiffWorkbench({
     URL.revokeObjectURL(url);
   }, [diff.report, fileNameA, fileNameB]);
 
+  const handleExportRedlinePdf = useCallback(async () => {
+    if (!diff.report || diff.report.status !== "OK" || !pdfB) return;
+    setIsExportingPdf(true);
+    try {
+      const redlineBytes = await exportRedlinePdf(pdfB, diff.report, {
+        includeCoverSheet: true,
+        fileNameA,
+        fileNameB,
+      });
+      const copy = new Uint8Array(redlineBytes.byteLength);
+      copy.set(redlineBytes);
+      const blob = new Blob([copy.buffer], { type: "application/pdf" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `soupdiff-redline-${fileNameB.replace(/\.pdf$/i, "")}.pdf`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } finally {
+      setIsExportingPdf(false);
+    }
+  }, [diff.report, pdfB, fileNameA, fileNameB]);
+
   const handlePixelStats = useCallback((redPages: number, totalPages: number) => {
     setPixelStats({ redPages, totalPages });
   }, []);
@@ -271,6 +295,8 @@ export function SoupDiffWorkbench({
         onZoomChange={setZoom}
         onUploadFile={(side, file) => onReplaceFile?.(side, file)}
         onExportJson={handleExportJson}
+        onExportRedlinePdf={handleExportRedlinePdf}
+        isExportingPdf={isExportingPdf}
       />
 
       <div className="sd-workbench-grid">

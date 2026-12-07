@@ -11,6 +11,8 @@ import { PdfJsExtractor } from "./extract/PdfJsExtractor.js";
 import { checkReadability } from "./extract/ReadabilityGuard.js";
 import { filterRepeatingMargins } from "./layout/MarginBandFilter.js";
 import { detectTables } from "./layout/TableDetector.js";
+import { detectBorderlessTables } from "./layout/BorderlessTableDetector.js";
+import { stitchSplitTables } from "./layout/TableStitcher.js";
 import { detectJointTwoColumnGutter } from "./layout/ColumnSegmenter.js";
 import { stitchParagraphs } from "./layout/ParagraphStitcher.js";
 import { diffTables } from "./diff/TableDiffer.js";
@@ -19,6 +21,7 @@ import { diffParagraphBlocks } from "./diff/BlockAligner.js";
 export * from "./types/index.js";
 export { PdfExtractionError, type PdfExtractor } from "./extract/PdfExtractor.js";
 export { PdfJsExtractor } from "./extract/PdfJsExtractor.js";
+export { exportRedlinePdf, type RedlineExportOptions } from "./export/RedlinePdfExporter.js";
 
 const SEVERITY_RANK: Record<FindingSeverity, number> = {
   HIGH: 0,
@@ -57,6 +60,7 @@ function buildUnreadableReport(
       substantiveTextChanges: 0,
       tableChanges: 0,
       movedClauses: 0,
+      renumberedClauses: 0,
       ignoredPaginationNoiseItems: 0,
     },
     syncAnchors: [],
@@ -139,33 +143,53 @@ export async function comparePdfs(
     : { pages: geomB.pages, ignoredPaginationNoiseItems: 0 };
 
   reportProgress?.("segmenting_layout", 0.56);
-  const tablesA = detectTables(filteredA.pages);
-  const tablesB = detectTables(filteredB.pages);
+  const borderedA = detectTables(filteredA.pages);
+  const borderedB = detectTables(filteredB.pages);
 
-  const excludedForGutter = new Set([...tablesA.consumedRuns, ...tablesB.consumedRuns]);
+  // Detect borderless whitespace tables on non-bordered runs (only when page isn't pure 2-col prose).
+  const borderlessA = detectBorderlessTables(filteredA.pages, borderedA.consumedRuns);
+  const borderlessB = detectBorderlessTables(filteredB.pages, borderedB.consumedRuns);
+
+  const consumedA = new Set([...borderedA.consumedRuns, ...borderlessA.consumedRuns]);
+  const consumedB = new Set([...borderedB.consumedRuns, ...borderlessB.consumedRuns]);
+
+  const stitchedTablesA = stitchSplitTables(
+    [...borderedA.tables, ...borderlessA.tables],
+    filteredA.pages,
+  );
+  const stitchedTablesB = stitchSplitTables(
+    [...borderedB.tables, ...borderlessB.tables],
+    filteredB.pages,
+  );
+
+  const excludedForGutter = new Set([...consumedA, ...consumedB]);
   const jointGutterX = detectJointTwoColumnGutter(
     filteredA.pages,
     filteredB.pages,
     excludedForGutter,
   );
 
-  const parasA = stitchParagraphs(filteredA.pages, tablesA.consumedRuns, jointGutterX);
-  const parasB = stitchParagraphs(filteredB.pages, tablesB.consumedRuns, jointGutterX);
+  const parasA = stitchParagraphs(filteredA.pages, consumedA, jointGutterX);
+  const parasB = stitchParagraphs(filteredB.pages, consumedB, jointGutterX);
 
   const docA: LogicalDocument = {
     pagesCount: geomA.pages.length,
-    blocks: [...parasA, ...tablesA.tables],
+    blocks: [...parasA, ...stitchedTablesA],
     ignoredPaginationNoiseItems: filteredA.ignoredPaginationNoiseItems,
   };
   const docB: LogicalDocument = {
     pagesCount: geomB.pages.length,
-    blocks: [...parasB, ...tablesB.tables],
+    blocks: [...parasB, ...stitchedTablesB],
     ignoredPaginationNoiseItems: filteredB.ignoredPaginationNoiseItems,
   };
 
   reportProgress?.("aligning_blocks", 0.78);
-  const tableFindings = diffTables(tablesA.tables, tablesB.tables);
-  const { findings: paraFindings, syncAnchors } = diffParagraphBlocks(parasA, parasB);
+  const tableFindings = diffTables(stitchedTablesA, stitchedTablesB);
+  const {
+    findings: paraFindings,
+    syncAnchors,
+    renumberedClauses,
+  } = diffParagraphBlocks(parasA, parasB);
 
   reportProgress?.("diffing_tokens", 0.92);
   // Canonical default order: strict Document Reading Order (page -> y -> x -> severity tie-break)
@@ -213,6 +237,7 @@ export async function comparePdfs(
       substantiveTextChanges,
       tableChanges,
       movedClauses,
+      renumberedClauses,
       ignoredPaginationNoiseItems:
         docA.ignoredPaginationNoiseItems + docB.ignoredPaginationNoiseItems,
     },

@@ -1,0 +1,91 @@
+import type { PageGeometry, TableBlock } from "../types/index.js";
+
+function normalizedHeaders(headers: string[]): string[] {
+  return headers.map((h) => h.toLowerCase().replace(/\s+/g, " ").trim());
+}
+
+function headerSimilarity(a: string[], b: string[]): number {
+  const na = normalizedHeaders(a).filter(Boolean);
+  const nb = normalizedHeaders(b).filter(Boolean);
+  if (na.length === 0 || nb.length === 0) return 0;
+  const setA = new Set(na);
+  let inter = 0;
+  for (const h of nb) if (setA.has(h)) inter++;
+  return inter / Math.max(setA.size, nb.length);
+}
+
+function tableBottomY(t: TableBlock): number {
+  const lastRow = t.rows[t.rows.length - 1];
+  return lastRow ? lastRow.rect.y1 : 0;
+}
+
+function tableTopY(t: TableBlock): number {
+  const firstRow = t.rows[0];
+  return firstRow ? firstRow.rect.y0 : 9999;
+}
+
+/**
+ * T2 Split Multi-Page Table Stitcher:
+ * Merges tables that break across consecutive pages (p -> p+1) with matching column
+ * headers (or identical column count when the continuation repeats or omits the header row),
+ * automatically suppressing repeated header rows on continuation pages.
+ */
+export function stitchSplitTables(
+  tables: TableBlock[],
+  pages: PageGeometry[],
+): TableBlock[] {
+  if (tables.length <= 1) return tables;
+
+  const sorted = [...tables].sort(
+    (a, b) => a.pageRange[0] - b.pageRange[0] || tableTopY(a) - tableTopY(b),
+  );
+  const pageHeights = new Map(pages.map((p) => [p.pageIndex, p.height]));
+
+  const merged: TableBlock[] = [];
+
+  for (const cur of sorted) {
+    const prev = merged[merged.length - 1];
+    if (!prev) {
+      merged.push({ ...cur, rows: [...cur.rows], pageRange: [...cur.pageRange] });
+      continue;
+    }
+
+    const prevEndPage = prev.pageRange[1];
+    const curStartPage = cur.pageRange[0];
+    const prevPageH = pageHeights.get(prevEndPage) ?? 842;
+    const curPageH = pageHeights.get(curStartPage) ?? 842;
+
+    const consecutivePages = curStartPage === prevEndPage + 1;
+    const nearBottom = tableBottomY(prev) >= prevPageH * 0.65;
+    const nearTop = tableTopY(cur) <= curPageH * 0.35;
+    const headersMatch =
+      prev.headers.length === cur.headers.length &&
+      headerSimilarity(prev.headers, cur.headers) >= 0.7;
+
+    // Also allow headerless continuation when the table continues directly at top of next page
+    // with the exact same column count and no distinct bold title of its own.
+    const sameColCountHeaderless =
+      prev.headers.length === cur.headers.length &&
+      !cur.title &&
+      nearBottom &&
+      nearTop;
+
+    if (consecutivePages && (headersMatch || sameColCountHeaderless)) {
+      if (headersMatch) {
+        // Continuation repeated the header row (already stored in cur.headers, not cur.rows):
+        // simply append cur.rows cleanly so the repeated header is suppressed!
+        prev.rows.push(...cur.rows);
+      } else {
+        // Headerless continuation: cur.headers was actually the first data row on page p+1!
+        // Re-map cur.rows directly (headers stay prev.headers).
+        prev.rows.push(...cur.rows);
+      }
+      prev.pageRange[1] = cur.pageRange[1];
+      continue;
+    }
+
+    merged.push({ ...cur, rows: [...cur.rows], pageRange: [...cur.pageRange] });
+  }
+
+  return merged;
+}

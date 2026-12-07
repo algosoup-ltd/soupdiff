@@ -1,4 +1,4 @@
-import { Download, GitCompareArrows, Link2, Minus, Plus, Upload } from "lucide-react";
+import { Download, FileOutput, GitCompareArrows, Link2, Minus, Plus, Upload } from "lucide-react";
 import type { PdfRedlineReport } from "@algosoup/soupdiff";
 import type { ViewMode } from "./PdfCanvasPane.js";
 
@@ -15,6 +15,8 @@ interface ComparisonBarProps {
   onZoomChange: (zoom: number) => void;
   onUploadFile: (side: "A" | "B", file: File) => void;
   onExportJson: () => void;
+  onExportRedlinePdf: () => void;
+  isExportingPdf: boolean;
 }
 
 export function ComparisonBar({
@@ -30,6 +32,8 @@ export function ComparisonBar({
   onZoomChange,
   onUploadFile,
   onExportJson,
+  onExportRedlinePdf,
+  isExportingPdf,
 }: ComparisonBarProps) {
   return (
     <div
@@ -216,7 +220,19 @@ export function ComparisonBar({
           disabled={!report}
         >
           <Download size={13} />
-          Export JSON
+          JSON
+        </button>
+
+        <button
+          type="button"
+          className="sd-btn sd-btn-active"
+          style={{ padding: "4px 11px", fontSize: "12px" }}
+          onClick={onExportRedlinePdf}
+          disabled={!report || report.status !== "OK" || isExportingPdf}
+          title="Stamp highlights, comment annotations, and an executive summary cover sheet into a standalone local PDF"
+        >
+          <FileOutput size={13} />
+          {isExportingPdf ? "Exporting…" : "Export Redline PDF"}
         </button>
       </div>
     </div>

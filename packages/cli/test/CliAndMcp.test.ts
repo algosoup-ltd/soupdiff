@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
-import { readFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -82,6 +83,24 @@ describe("I3 — CLI Exit Codes & Cross-Surface Parity (Library == CLI == MCP)",
       expect(mcpReport.summary).toEqual(libReport.summary);
     } finally {
       await client.close();
+    }
+  });
+
+  it("CLI --out writes a valid annotated Redline PDF binary locally", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "soupdiff-out-"));
+    try {
+      const msaA = resolve(samplesDir, "msa-contract-v1.pdf");
+      const msaB = resolve(samplesDir, "msa-contract-v2.pdf");
+      const outPdf = join(dir, "msa-redline.pdf");
+
+      const run = await runCli([msaA, msaB, "--out", outPdf, "--json"]);
+      expect(run.code).toBe(1);
+      const info = await stat(outPdf);
+      expect(info.size).toBeGreaterThan(10_000);
+      const header = (await readFile(outPdf)).subarray(0, 5).toString("ascii");
+      expect(header).toBe("%PDF-");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
     }
   });
 });

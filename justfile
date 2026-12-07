@@ -26,3 +26,7 @@ dev port="4173":
 # Run the CLI against two PDF files
 cli fileA fileB *args:
   node packages/cli/dist/bin.js "{{fileA}}" "{{fileB}}" {{args}}
+
+# Run reproducible empirical benchmark comparing soupdiff against naive line diffing
+bench: build
+  pnpm exec tsx benchmarks/runBench.ts
