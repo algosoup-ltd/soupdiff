@@ -3,6 +3,15 @@
   "version": "0.1.0",
   "description": "Zero-upload, reflow-aware PDF & contract redline engine",
   "license": "Apache-2.0",
+  "homepage": "https://github.com/algosoup-ltd/soupdiff#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/algosoup-ltd/soupdiff.git",
+    "directory": "packages/core"
+  },
+  "bugs": "https://github.com/algosoup-ltd/soupdiff/issues",
+  "keywords": ["pdf", "diff", "redline", "contract", "reflow", "table-diff", "ssim", "mcp"],
+  "files": ["dist", "README.md", "LICENSE"],
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

@@ -1,0 +1,231 @@
+import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
+import { describe, expect, it } from "vitest";
+import { comparePdfs } from "../src/index.js";
+
+async function buildLinesPdf(
+  pages: Array<{
+    header?: string;
+    footer?: string;
+    lines: Array<{ x: number; y: number; text: string; bold?: boolean; size?: number }>;
+    tables?: Array<{ x: number; topY: number; rowH: number; colWidths: number[]; rows: string[][] }>;
+  }>,
+): Promise<Uint8Array> {
+  const doc = await PDFDocument.create();
+  const reg = await doc.embedFont(StandardFonts.Helvetica);
+  const bold = await doc.embedFont(StandardFonts.HelveticaBold);
+  for (const spec of pages) {
+    const page = doc.addPage([595, 842]);
+    if (spec.header) {
+      page.drawText(spec.header, { x: 54, y: 816, size: 7.5, font: reg, color: rgb(0.4, 0.4, 0.4) });
+    }
+    if (spec.footer) {
+      page.drawText(spec.footer, { x: 54, y: 34, size: 7.5, font: reg, color: rgb(0.4, 0.4, 0.4) });
+    }
+    for (const l of spec.lines) {
+      page.drawText(l.text, {
+        x: l.x,
+        y: l.y,
+        size: l.size ?? 10,
+        font: l.bold ? bold : reg,
+        color: rgb(0.1, 0.1, 0.1),
+      });
+    }
+    for (const t of spec.tables ?? []) {
+      const totalW = t.colWidths.reduce((s, w) => s + w, 0);
+      let y = t.topY;
+      for (const row of t.rows) {
+        const botY = y - t.rowH;
+        page.drawLine({ start: { x: t.x, y }, end: { x: t.x + totalW, y }, thickness: 0.6, color: rgb(0.5, 0.5, 0.5) });
+        page.drawLine({ start: { x: t.x, y: botY }, end: { x: t.x + totalW, y: botY }, thickness: 0.6, color: rgb(0.5, 0.5, 0.5) });
+        let cx = t.x;
+        for (let c = 0; c <= t.colWidths.length; c++) {
+          page.drawLine({ start: { x: cx, y }, end: { x: cx, y: botY }, thickness: 0.6, color: rgb(0.5, 0.5, 0.5) });
+          if (c < t.colWidths.length) {
+            page.drawText(row[c] ?? "", { x: cx + 4, y: botY + 6, size: 8.5, font: reg, color: rgb(0.1, 0.1, 0.1) });
+            cx += t.colWidths[c]!;
+          }
+        }
+        y = botY;
+      }
+    }
+  }
+  return doc.save();
+}
+
+describe("Hardening Edge Classes — Regression Guards", () => {
+  it("never splits a wrapped prose line starting with a bare number or multiplier (e.g. '72 hours', '2.85x')", async () => {
+    const pdfA = await buildLinesPdf([
+      {
+        lines: [
+          { x: 54, y: 760, text: "1.1 Incident Notice. Supplier shall notify Buyer within" },
+          { x: 54, y: 745, text: "24 hours of discovery and keep net leverage below" },
+          { x: 54, y: 730, text: "2.85x on any quarterly test date." },
+        ],
+      },
+    ]);
+    const pdfB = await buildLinesPdf([
+      {
+        lines: [
+          { x: 54, y: 760, text: "1.1 Incident Notice. Supplier shall notify Buyer within" },
+          { x: 54, y: 745, text: "72 hours of discovery and keep net leverage below" },
+          { x: 54, y: 730, text: "3.25x on any quarterly test date." },
+        ],
+      },
+    ]);
+
+    const rep = await comparePdfs(pdfA, pdfB);
+    expect(rep.status).toBe("OK");
+    expect(rep.findings).toHaveLength(2);
+    expect(rep.findings.every((f) => f.category === "NUMERIC_EDIT" && f.severity === "HIGH")).toBe(true);
+    expect(rep.findings.some((f) => f.category === "CLAUSE_RENUMBERED")).toBe(false);
+  });
+
+  it("expands month-only and day-only date edits to full <DD Mon YYYY> HIGH numeric findings", async () => {
+    const pdfA = await buildLinesPdf([
+      {
+        lines: [
+          { x: 54, y: 760, text: "Effective date is 01 Jun 2027 and dividend pays on 04 Dec 2026." },
+        ],
+      },
+    ]);
+    const pdfB = await buildLinesPdf([
+      {
+        lines: [
+          { x: 54, y: 760, text: "Effective date is 01 Sep 2027 and dividend pays on 18 Dec 2026." },
+        ],
+      },
+    ]);
+
+    const rep = await comparePdfs(pdfA, pdfB);
+    expect(rep.findings).toHaveLength(2);
+    expect(rep.findings.every((f) => f.category === "NUMERIC_EDIT" && f.severity === "HIGH")).toBe(true);
+    expect(rep.findings[0]!.beforeText).toContain("01 Jun 2027");
+    expect(rep.findings[0]!.afterText).toContain("01 Sep 2027");
+    expect(rep.findings[1]!.beforeText).toContain("04 Dec 2026");
+    expect(rep.findings[1]!.afterText).toContain("18 Dec 2026");
+  });
+
+  it("keeps two tightly stacked bordered tables separate when no vertical border bridges them", async () => {
+    const pdfA = await buildLinesPdf([
+      {
+        lines: [
+          { x: 54, y: 775, text: "TABLE 1 — ROAD", bold: true },
+          { x: 54, y: 695, text: "TABLE 2 — AIR", bold: true },
+        ],
+        tables: [
+          {
+            x: 54,
+            topY: 765,
+            rowH: 20,
+            colWidths: [90, 200, 100],
+            rows: [
+              ["Lane", "Corridor", "Rate"],
+              ["RD-1", "London - Paris", "£240.00"],
+            ],
+          },
+          {
+            x: 54,
+            topY: 685,
+            rowH: 20,
+            colWidths: [90, 200, 100],
+            rows: [
+              ["Code", "Route", "Tariff"],
+              ["AIR-1", "Heathrow - JFK", "$4.10/kg"],
+            ],
+          },
+        ],
+      },
+    ]);
+    const pdfB = await buildLinesPdf([
+      {
+        lines: [
+          { x: 54, y: 775, text: "TABLE 1 — ROAD", bold: true },
+          { x: 54, y: 695, text: "TABLE 2 — AIR", bold: true },
+        ],
+        tables: [
+          {
+            x: 54,
+            topY: 765,
+            rowH: 20,
+            colWidths: [90, 200, 100],
+            rows: [
+              ["Lane", "Corridor", "Rate"],
+              ["RD-1", "London - Paris", "£275.00"],
+            ],
+          },
+          {
+            x: 54,
+            topY: 685,
+            rowH: 20,
+            colWidths: [90, 200, 100],
+            rows: [
+              ["Code", "Route", "Tariff"],
+              ["AIR-1", "Heathrow - JFK", "$4.85/kg"],
+            ],
+          },
+        ],
+      },
+    ]);
+
+    const rep = await comparePdfs(pdfA, pdfB);
+    expect(rep.findings).toHaveLength(2);
+    expect(rep.findings.every((f) => f.category === "NUMERIC_EDIT")).toBe(true);
+  });
+
+  it("segments 3-column layouts cleanly without misclassifying prose as a borderless table", async () => {
+    const make3Col = (v2: boolean) =>
+      buildLinesPdf([
+        {
+          header: "MACRO DIGEST — 3-COLUMN",
+          lines: [
+            { x: 36, y: 790, text: "SEMICONDUCTOR SUPPLY DIGEST", bold: true, size: 12 },
+            // Col 1
+            { x: 36, y: 750, text: "1. Capacity. Foundry utilisation" },
+            { x: 36, y: 736, text: `averaged ${v2 ? "84.5%" : "89.2%"} across Q3.` },
+            { x: 36, y: 722, text: "Orders stayed strong across fabs." },
+            // Col 2
+            { x: 214, y: 750, text: "2. Margins. Automotive chip margin" },
+            { x: 214, y: 736, text: `held near ${v2 ? "44.0%" : "47.5%"} in autumn.` },
+            { x: 214, y: 722, text: "Packaging plants ran full shifts." },
+            // Col 3
+            { x: 392, y: 750, text: "3. Valuation. Sector multiple trades" },
+            { x: 392, y: 736, text: `at ${v2 ? "12.4x" : "14.8x"} forward earnings.` },
+            { x: 392, y: 722, text: "CapEx guidance stays disciplined." },
+          ],
+        },
+      ]);
+
+    const rep = await comparePdfs(await make3Col(false), await make3Col(true));
+    expect(rep.findings).toHaveLength(3);
+    expect(rep.findings.every((f) => f.category === "NUMERIC_EDIT" && f.severity === "HIGH")).toBe(true);
+  });
+
+  it("preserves repeating-pattern body clauses near top of multi-page docs while still suppressing real headers", async () => {
+    const makeMulti = (v2: boolean) =>
+      buildLinesPdf([
+        {
+          header: "SYNDICATED FACILITY AGREEMENT",
+          footer: "CONFIDENTIAL · Page 1 of 3",
+          lines: [
+            { x: 54, y: 782, text: `Clause 1. Standard Provision 1. Margin is ${v2 ? "275 bps" : "225 bps"} per annum.` },
+          ],
+        },
+        {
+          header: "SYNDICATED FACILITY AGREEMENT",
+          footer: "CONFIDENTIAL · Page 2 of 3",
+          lines: [{ x: 54, y: 782, text: "Clause 2. Standard Provision 2. Obligor maintains books in good standing." }],
+        },
+        {
+          header: "SYNDICATED FACILITY AGREEMENT",
+          footer: "CONFIDENTIAL · Page 3 of 3",
+          lines: [{ x: 54, y: 782, text: "Clause 3. Standard Provision 3. Obligor maintains books in good standing." }],
+        },
+      ]);
+
+    const rep = await comparePdfs(await makeMulti(false), await makeMulti(true));
+    expect(rep.summary.ignoredPaginationNoiseItems).toBeGreaterThanOrEqual(4);
+    expect(rep.findings).toHaveLength(1);
+    expect(rep.findings[0]!.category).toBe("NUMERIC_EDIT");
+    expect(rep.findings[0]!.afterText).toContain("275");
+  });
+});

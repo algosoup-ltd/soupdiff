@@ -1,4 +1,4 @@
-import type { FindingCategory, RedlineFinding } from "../packages/core/dist/index.js";
+import type { FindingCategory, RedlineFinding } from "../../packages/core/dist/index.js";
 
 export interface ExpectedChange {
   id: string;

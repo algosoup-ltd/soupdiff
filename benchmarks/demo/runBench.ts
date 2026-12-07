@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { comparePdfs, PdfJsExtractor, type RedlineFinding } from "../packages/core/dist/index.js";
+import { comparePdfs, PdfJsExtractor, type RedlineFinding } from "../../packages/core/dist/index.js";
 import { BENCHMARK_GROUND_TRUTH, type ExpectedChange } from "./groundTruth.js";
 
 /**
