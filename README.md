@@ -4,11 +4,24 @@
 
 Pixel-based PDF differs (`diff-pdf`) paint all downstream pages solid red when two lines inserted on Page 1 shift text downward. Flat text extractors (`pdftotext` + `git diff`) scramble multi-column filings, drown reviewers in repeating `Page X of Y` footers, and break tables across page breaks. `soupdiff` reconstructs continuous logical reading order, 2D tables, moved clauses, and embedded graphics while preserving exact character-to-PDF coordinates — running **100% locally in Browser, Node.js, CLI, and MCP (`0 bytes uploaded`)**, with an optional **1-click local browser WASM OCR fallback** for scanned image-only PDFs.
 
+<p align="center">
+  <img src="assets/soupdiff-2up-bezier.png" alt="soupdiff 2-Up side-by-side redline with Bezier diff connectors across a 15p->16p credit facility" width="100%" />
+</p>
+
+<details>
+<summary>More views: Unified Single-PDF Mode (tight viewports) &amp; 1-Click Local Browser WASM OCR</summary>
+
+| Unified Single-PDF Redline (`< 1280px` auto-mode) | 1-Click Local Browser WASM OCR (`0 bytes uploaded`) |
+|---|---|
+| ![Unified Single-PDF Redline Mode](assets/soupdiff-unified.png) | ![Local Browser WASM OCR on Scanned Contract](assets/soupdiff-local-ocr.png) |
+
+</details>
+
 ---
 
 ## 7-Engine Open-Source Benchmark (321 Edits · 24 Archetypes · 4 PDF Producers)
 
-Evaluated locally across **24 archetypes**, **321 ground-truth mutations (`250` HIGH-risk)**, **391 PDF pages** (`1p → 100p`), and **4 independent PDF producers** (`pdf-lib`, Headless Chrome Skia, LibreOffice Writer, PyMuPDF Story). Reproduce via `just bench-whitepaper` (see [`benchmarks/README.md`](benchmarks/README.md)).
+Evaluated locally across **24 archetypes**, **321 ground-truth mutations (`250` HIGH-risk)**, **391 PDF pages** (`1p → 100p`), and **4 independent PDF producers** (`pdf-lib`, Headless Chrome Skia, LibreOffice Writer, PyMuPDF Story). Full methodology and 24-archetype breakdown live in [`benchmarks/WHITEPAPER.md`](benchmarks/WHITEPAPER.md); reproduce via `just bench-whitepaper` (see [`benchmarks/README.md`](benchmarks/README.md)).
 
 | Engine (Stars · License) | Precision | Recall | F1 | Noise Ratio | HIGH Triaged | `≥90%` Archetypes | Scan Guard | Total Time (391p) | 100p Runtime | Browser? |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
@@ -112,7 +125,7 @@ const redlineBytes = await exportRedlinePdf(pdfB, report, { includeCoverSheet: t
 
 ---
 
-## Core Behaviour Contract (`v1.0`)
+## Core Behaviour Contract (`v0.1.0`)
 
 - **`R1` Reflow immunity:** Inserting or deleting clauses across pages produces zero false positives on shifted pages.
 - **`R2` Margin suppression:** Repeating headers, footers (`Page X of Y`), revision bands, and standalone bottom page numbers (`88%–92.5%` OpenOffice/LaTeX band) are suppressed on multi-page PDFs while 1-page documents and top-band body clauses remain untouched.

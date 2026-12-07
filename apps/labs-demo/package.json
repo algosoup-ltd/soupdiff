@@ -13,6 +13,8 @@
   "dependencies": {
     "@algosoup/soupdiff": "workspace:*",
     "@algosoup/soupdiff-viewer": "workspace:*",
+    "@fontsource/ibm-plex-mono": "^5.3.2",
+    "@fontsource/ibm-plex-sans": "^5.3.1",
     "lucide-react": "^0.511.0",
     "pdfjs-dist": "^4.10.38",
     "react": "^19.1.0",
