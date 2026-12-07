@@ -1,11 +1,13 @@
-import { Download, FileOutput, GitCompareArrows, Link2, Minus, Plus, Upload } from "lucide-react";
+import { Columns2, Download, FileOutput, FileText, GitCompareArrows, Link2, Minus, Plus, Upload } from "lucide-react";
 import type { PdfRedlineReport } from "@algosoup/soupdiff";
-import type { ViewMode } from "./PdfCanvasPane.js";
+import type { LayoutMode, ViewMode } from "./PdfCanvasPane.js";
 
 interface ComparisonBarProps {
   report: PdfRedlineReport | null;
   viewMode: ViewMode;
   onChangeViewMode: (mode: ViewMode) => void;
+  layoutMode: LayoutMode;
+  onChangeLayoutMode: (layout: LayoutMode) => void;
   syncScroll: boolean;
   onToggleSyncScroll: () => void;
   showConnectors: boolean;
@@ -23,6 +25,8 @@ export function ComparisonBar({
   report,
   viewMode,
   onChangeViewMode,
+  layoutMode,
+  onChangeLayoutMode,
   syncScroll,
   onToggleSyncScroll,
   showConnectors,
@@ -87,6 +91,43 @@ export function ComparisonBar({
           </button>
         </div>
 
+        {/* Unified Single-PDF vs Side-by-Side layout switcher (auto-Unified on tighter screens) */}
+        {viewMode === "reflow" && (
+          <div
+            role="group"
+            aria-label="Document Layout"
+            style={{
+              display: "inline-flex",
+              padding: "2px",
+              borderRadius: "9999px",
+              border: "1px solid var(--sd-hairline-strong)",
+              background: "var(--sd-paper-mute)",
+              gap: "2px",
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => onChangeLayoutMode("side-by-side")}
+              className={`sd-btn ${layoutMode === "side-by-side" ? "sd-btn-active" : ""}`}
+              style={{ border: "none", padding: "4px 10px", fontSize: "12px" }}
+              title="Side-by-side v1 and v2 panes with Bezier diff connectors"
+            >
+              <Columns2 size={13} />
+              2-Up
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeLayoutMode("unified")}
+              className={`sd-btn ${layoutMode === "unified" ? "sd-btn-active" : ""}`}
+              style={{ border: "none", padding: "4px 10px", fontSize: "12px" }}
+              title="Single-PDF unified redline overlay (all insertions, edits, and deletions on Document B)"
+            >
+              <FileText size={13} />
+              Unified
+            </button>
+          </div>
+        )}
+
         {/* Live empirical metrics */}
         {report && (
           <div className="sd-mono" style={{ fontSize: "11.5px", color: "var(--sd-quiet)", display: "flex", gap: "12px", flexWrap: "wrap" }}>
@@ -114,18 +155,20 @@ export function ComparisonBar({
 
       {/* Right: Sync Scroll, Connectors, Upload local PDFs, Zoom, Export JSON */}
       <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px" }}>
-        <button
-          type="button"
-          className={`sd-btn ${syncScroll ? "sd-btn-active" : ""}`}
-          style={{ padding: "4px 10px", fontSize: "12px" }}
-          onClick={onToggleSyncScroll}
-          title="Keep left and right panes locked to the same reflowed reading position while scrolling"
-        >
-          <Link2 size={13} />
-          Sync Scroll
-        </button>
+        {layoutMode === "side-by-side" && (
+          <button
+            type="button"
+            className={`sd-btn ${syncScroll ? "sd-btn-active" : ""}`}
+            style={{ padding: "4px 10px", fontSize: "12px" }}
+            onClick={onToggleSyncScroll}
+            title="Keep left and right panes locked to the same reflowed reading position while scrolling"
+          >
+            <Link2 size={13} />
+            Sync Scroll
+          </button>
+        )}
 
-        {viewMode === "reflow" && (
+        {viewMode === "reflow" && layoutMode === "side-by-side" && (
           <button
             type="button"
             className={`sd-btn ${showConnectors ? "sd-btn-active" : ""}`}

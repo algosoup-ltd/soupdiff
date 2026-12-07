@@ -6,7 +6,7 @@ import {
   type PaneGeometryAccess,
 } from "./DiffConnectorsOverlay.js";
 import { FindingsSidebar } from "./FindingsSidebar.js";
-import { PdfCanvasPane, type ViewMode } from "./PdfCanvasPane.js";
+import { PdfCanvasPane, type LayoutMode, type ViewMode } from "./PdfCanvasPane.js";
 import { useDiffWorker } from "./useDiffWorker.js";
 
 export interface SoupDiffWorkbenchProps {
@@ -82,9 +82,15 @@ export function SoupDiffWorkbench({
   const diff = useDiffWorker(pdfA, pdfB, createWorker);
 
   const [viewMode, setViewMode] = useState<ViewMode>("reflow");
+  const [layoutMode, setLayoutMode] = useState<LayoutMode>(() =>
+    typeof window !== "undefined" && window.innerWidth < 1280 ? "unified" : "side-by-side",
+  );
+  const userOverrodeLayoutRef = useRef<boolean>(false);
   const [syncScroll, setSyncScroll] = useState<boolean>(true);
   const [showConnectors, setShowConnectors] = useState<boolean>(true);
-  const [zoom, setZoom] = useState<number>(0.92);
+  const [zoom, setZoom] = useState<number>(() =>
+    typeof window !== "undefined" && window.innerWidth < 1280 ? 1.05 : 0.92,
+  );
   const [selectedFindingId, setSelectedFindingId] = useState<string | null>(null);
   const [hoveredFindingId, setHoveredFindingId] = useState<string | null>(null);
   const [pixelStats, setPixelStats] = useState<{ redPages: number; totalPages: number } | null>(null);
@@ -127,11 +133,34 @@ export function SoupDiffWorkbench({
     setRedrawTick((t) => t + 1);
   }, []);
 
-  // Redraw connectors on window resize too.
+  // Auto-adapt layout to Unified single-PDF mode on tighter screens (< 1280px) unless user explicitly toggled.
   useEffect(() => {
-    window.addEventListener("resize", bumpRedraw);
-    return () => window.removeEventListener("resize", bumpRedraw);
+    const onResize = () => {
+      bumpRedraw();
+      if (!userOverrodeLayoutRef.current) {
+        setLayoutMode(window.innerWidth < 1280 ? "unified" : "side-by-side");
+      }
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
   }, [bumpRedraw]);
+
+  const handleChangeLayoutMode = useCallback((next: LayoutMode) => {
+    userOverrodeLayoutRef.current = true;
+    setLayoutMode(next);
+    setZoom((z) => {
+      if (next === "unified" && z < 1.0) return 1.08;
+      if (next === "side-by-side" && z > 1.0) return 0.92;
+      return z;
+    });
+  }, []);
+
+  const handleChangeViewMode = useCallback((next: ViewMode) => {
+    setViewMode(next);
+    if (next === "pixel") {
+      setLayoutMode("side-by-side");
+    }
+  }, []);
 
   // Reset selection cleanly when a new pair loads.
   useEffect(() => {
@@ -285,7 +314,9 @@ export function SoupDiffWorkbench({
       <ComparisonBar
         report={diff.report}
         viewMode={viewMode}
-        onChangeViewMode={setViewMode}
+        onChangeViewMode={handleChangeViewMode}
+        layoutMode={layoutMode}
+        onChangeLayoutMode={handleChangeLayoutMode}
         syncScroll={syncScroll}
         onToggleSyncScroll={() => setSyncScroll((s) => !s)}
         showConnectors={showConnectors}
@@ -300,34 +331,45 @@ export function SoupDiffWorkbench({
       />
 
       <div className="sd-workbench-grid">
-        {/* Shared dual-pane stage with live Bezier diff connectors overlaid across both PDFs */}
-        <div ref={stageRef} className="sd-dual-stage">
-          <PdfCanvasPane
-            side="A"
-            label="v1"
-            fileName={fileNameA}
-            pdfBytes={pdfA}
-            counterpartBytes={pdfB}
-            report={diff.report}
-            viewMode={viewMode}
-            zoom={zoom}
-            selectedFindingId={selectedFindingId}
-            hoveredFindingId={hoveredFindingId}
-            onSelectFinding={handleSelectById}
-            onHoverFinding={setHoveredFindingId}
-            scrollTarget={scrollTargetA}
-            geometryRef={paneARef}
-            onPaneScroll={handlePaneScroll}
-            onLayoutReady={bumpRedraw}
-          />
+        {/* Shared dual-pane or unified single-PDF stage */}
+        <div
+          ref={stageRef}
+          className="sd-dual-stage"
+          data-layout={viewMode === "reflow" ? layoutMode : "side-by-side"}
+        >
+          {(layoutMode === "side-by-side" || viewMode === "pixel") && (
+            <PdfCanvasPane
+              side="A"
+              label="v1"
+              fileName={fileNameA}
+              pdfBytes={pdfA}
+              counterpartBytes={pdfB}
+              report={diff.report}
+              viewMode={viewMode}
+              zoom={zoom}
+              selectedFindingId={selectedFindingId}
+              hoveredFindingId={hoveredFindingId}
+              onSelectFinding={handleSelectById}
+              onHoverFinding={setHoveredFindingId}
+              scrollTarget={scrollTargetA}
+              geometryRef={paneARef}
+              onPaneScroll={handlePaneScroll}
+              onLayoutReady={bumpRedraw}
+            />
+          )}
           <PdfCanvasPane
             side="B"
-            label="v2"
-            fileName={fileNameB}
+            label={layoutMode === "unified" && viewMode === "reflow" ? "UNIFIED" : "v2"}
+            fileName={
+              layoutMode === "unified" && viewMode === "reflow"
+                ? `${fileNameB} (redlined vs ${fileNameA})`
+                : fileNameB
+            }
             pdfBytes={pdfB}
             counterpartBytes={pdfA}
             report={diff.report}
             viewMode={viewMode}
+            unifiedMode={layoutMode === "unified" && viewMode === "reflow"}
             zoom={zoom}
             selectedFindingId={selectedFindingId}
             hoveredFindingId={hoveredFindingId}
@@ -345,7 +387,7 @@ export function SoupDiffWorkbench({
             paneA={paneAAccess}
             paneB={paneBAccess}
             report={diff.report}
-            visible={showConnectors && viewMode === "reflow"}
+            visible={showConnectors && viewMode === "reflow" && layoutMode === "side-by-side"}
             selectedFindingId={selectedFindingId}
             hoveredFindingId={hoveredFindingId}
             redrawTick={redrawTick}

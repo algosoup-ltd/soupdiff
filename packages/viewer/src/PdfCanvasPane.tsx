@@ -18,6 +18,7 @@ function ensurePdfWorker(): void {
 }
 
 export type ViewMode = "reflow" | "pixel";
+export type LayoutMode = "side-by-side" | "unified";
 
 interface RenderedPageMeta {
   pageNum: number;
@@ -33,6 +34,7 @@ interface PdfCanvasPaneProps {
   counterpartBytes: Uint8Array | null;
   report: PdfRedlineReport | null;
   viewMode: ViewMode;
+  unifiedMode?: boolean;
   zoom: number;
   selectedFindingId: string | null;
   hoveredFindingId: string | null;
@@ -50,6 +52,7 @@ function findingStrokeFill(
   side: "A" | "B",
   isSelected: boolean,
   isHovered: boolean,
+  unifiedMode = false,
 ): { fill: string; stroke: string; strokeWidth: number } {
   const alpha = isSelected ? 0.34 : isHovered ? 0.28 : 0.17;
   const sw = isSelected ? 2 : isHovered ? 1.5 : 1;
@@ -57,14 +60,36 @@ function findingStrokeFill(
   if (f.severity === "HIGH") {
     return {
       fill: `rgba(217, 119, 6, ${alpha})`,
-      stroke: isSelected ? "#b45309" : "rgba(180, 83, 9, 0.8)",
+      stroke: isSelected ? "#b45309" : "rgba(180, 83, 9, 0.85)",
       strokeWidth: sw,
     };
   }
   if (f.category === "CLAUSE_MOVED") {
     return {
       fill: `rgba(79, 70, 229, ${alpha})`,
-      stroke: isSelected ? "#4338ca" : "rgba(67, 56, 202, 0.78)",
+      stroke: isSelected ? "#4338ca" : "rgba(67, 56, 202, 0.8)",
+      strokeWidth: sw,
+    };
+  }
+  if (f.category === "CLAUSE_RENUMBERED") {
+    return {
+      fill: `rgba(100, 116, 139, ${isSelected ? 0.28 : 0.14})`,
+      stroke: isSelected ? "#475569" : "rgba(100, 116, 139, 0.65)",
+      strokeWidth: sw,
+    };
+  }
+  // In Unified single-PDF mode: pure additions are emerald green, in-place edits are cobalt blue.
+  if (unifiedMode) {
+    if (f.boxesA.length === 0) {
+      return {
+        fill: `rgba(5, 150, 105, ${alpha})`,
+        stroke: isSelected ? "#047857" : "rgba(4, 120, 87, 0.85)",
+        strokeWidth: sw,
+      };
+    }
+    return {
+      fill: `rgba(37, 99, 235, ${alpha})`,
+      stroke: isSelected ? "#1d4ed8" : "rgba(29, 78, 216, 0.85)",
       strokeWidth: sw,
     };
   }
@@ -97,6 +122,7 @@ export function PdfCanvasPane({
   counterpartBytes,
   report,
   viewMode,
+  unifiedMode = false,
   zoom,
   selectedFindingId,
   hoveredFindingId,
@@ -139,6 +165,7 @@ export function PdfCanvasPane({
   const otherDocRef = useRef<Awaited<ReturnType<typeof pdfjsLib.getDocument>["promise"]> | null>(null);
   const renderedWindowRef = useRef<Set<number>>(new Set());
   const pixelRedPagesRef = useRef<Set<number>>(new Set());
+  const renderTasksRef = useRef<Map<number, { cancel: () => void; promise: Promise<unknown> }>>(new Map());
 
   // Load PDF document(s) cleanly on byte change.
   useEffect(() => {
@@ -262,7 +289,23 @@ export function PdfCanvasPane({
 
         const canvas = canvasRefs.current.get(meta.pageNum);
         if (!canvas) continue;
+
+        // Cancel and await any in-flight PDF.js render task on this canvas before starting a new one
+        // (prevents "Cannot use the same canvas during multiple render() operations" on rapid zoom/layout toggles).
+        const prevTask = renderTasksRef.current.get(meta.pageNum);
+        if (prevTask) {
+          prevTask.cancel();
+          try {
+            await prevTask.promise;
+          } catch {
+            // RenderingCancelledException is expected when superseding an older zoom/layout render.
+          }
+          renderTasksRef.current.delete(meta.pageNum);
+        }
+        if (cancelled) return;
+
         const page = await doc!.getPage(meta.pageNum);
+        if (cancelled) return;
         const cssViewport = page.getViewport({ scale: zoom });
         const renderViewport = page.getViewport({ scale: zoom * dpr });
 
@@ -276,7 +319,21 @@ export function PdfCanvasPane({
 
         ctx.fillStyle = "#ffffff";
         ctx.fillRect(0, 0, canvas.width, canvas.height);
-        await page.render({ canvasContext: ctx, viewport: renderViewport }).promise;
+        const task = page.render({ canvasContext: ctx, viewport: renderViewport });
+        renderTasksRef.current.set(meta.pageNum, task);
+        try {
+          await task.promise;
+        } catch (err) {
+          if (err && typeof err === "object" && (err as { name?: string }).name === "RenderingCancelledException") {
+            return;
+          }
+          throw err;
+        } finally {
+          if (renderTasksRef.current.get(meta.pageNum) === task) {
+            renderTasksRef.current.delete(meta.pageNum);
+          }
+        }
+        if (cancelled) return;
         renderedWindowRef.current.add(meta.pageNum);
 
         // Real Naive Pixel Diff mode (proves how pixel XOR breaks on reflowed pages).
@@ -346,6 +403,9 @@ export function PdfCanvasPane({
     renderWindow();
     return () => {
       cancelled = true;
+      for (const task of renderTasksRef.current.values()) {
+        task.cancel();
+      }
     };
   }, [pagesMeta, activePage, zoom, viewMode, docReadyTick, onPixelStats, onLayoutReady]);
 
@@ -399,7 +459,7 @@ export function PdfCanvasPane({
           minHeight: "38px",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0, flexWrap: "wrap" }}>
           <span className="sd-badge sd-badge-neutral">{label}</span>
           <span
             className="sd-mono"
@@ -414,6 +474,25 @@ export function PdfCanvasPane({
           >
             {fileName}
           </span>
+          {unifiedMode && viewMode === "reflow" && (
+            <span
+              className="sd-mono"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "8px",
+                fontSize: "10.5px",
+                color: "var(--sd-quiet)",
+                marginLeft: "4px",
+              }}
+            >
+              <span style={{ color: "var(--sd-add)", fontWeight: 600 }}>● Added</span>
+              <span style={{ color: "var(--sd-edit)", fontWeight: 600 }}>● Edited</span>
+              <span style={{ color: "var(--sd-high)", fontWeight: 600 }}>● HIGH</span>
+              <span style={{ color: "var(--sd-del)", fontWeight: 600 }}>● Removed</span>
+              <span style={{ color: "var(--sd-move)", fontWeight: 600 }}>● Moved</span>
+            </span>
+          )}
         </div>
         <span className="sd-mono" style={{ fontSize: "11.5px", color: "var(--sd-quiet)", flexShrink: 0 }}>
           {pagesMeta.length > 0 ? `Page ${activePage} / ${pagesMeta.length}` : "—"}
@@ -522,7 +601,7 @@ export function PdfCanvasPane({
                       {pageBoxes.map(({ finding, box, isFirstOnPage, key }) => {
                         const isSelected = selectedFindingId === finding.id;
                         const isHovered = hoveredFindingId === finding.id;
-                        const style = findingStrokeFill(finding, side, isSelected, isHovered);
+                        const style = findingStrokeFill(finding, side, isSelected, isHovered, unifiedMode);
                         const [x0, y0, x1, y1] = box.rect;
                         const w = Math.max(4, x1 - x0);
                         const h = Math.max(8, y1 - y0);
@@ -544,7 +623,10 @@ export function PdfCanvasPane({
                               stroke={style.stroke}
                               strokeWidth={style.strokeWidth}
                             />
-                            {isSelected && isFirstOnPage && (
+                            {unifiedMode && finding.boxesA.length === 0 && (
+                              <rect x={Math.max(0, x0 - 2.5)} y={y0} width={2.2} height={h} rx={1} fill="#059669" />
+                            )}
+                            {!unifiedMode && isSelected && isFirstOnPage && (
                               <g transform={`translate(${Math.max(2, x0)}, ${Math.max(12, y0 - 3)})`}>
                                 <rect x={-1} y={-11} width={34} height={12} rx={2} fill="#0f0f0f" />
                                 <text
@@ -599,7 +681,7 @@ export function PdfCanvasPane({
                               stroke={color}
                               strokeWidth={isSelected || isHovered ? 2.2 : 1.3}
                               strokeDasharray="4 3"
-                              opacity={isSelected || isHovered ? 1 : 0.72}
+                              opacity={isSelected || isHovered ? 1 : 0.78}
                             />
                             <circle
                               cx={isInsertionSeam ? anchor.x1 : anchor.x0}
@@ -607,33 +689,185 @@ export function PdfCanvasPane({
                               r={isSelected || isHovered ? 3.5 : 2.5}
                               fill={color}
                             />
-                            <g transform={`translate(${tagX}, ${Math.max(12, anchor.y - 3)})`}>
-                              <rect
-                                x={0}
-                                y={-10}
-                                width={tagWidth}
-                                height={11.5}
-                                rx={2.5}
-                                fill={isSelected || isHovered ? color : "#ffffff"}
-                                stroke={color}
-                                strokeWidth={0.8}
-                              />
-                              <text
-                                x={5}
-                                y={-2}
-                                fill={isSelected || isHovered ? "#ffffff" : color}
-                                fontSize={7.2}
-                                fontFamily="IBM Plex Mono, monospace"
-                                fontWeight={600}
-                              >
-                                {labelText}
-                              </text>
-                            </g>
+                            {!unifiedMode && (
+                              <g transform={`translate(${tagX}, ${Math.max(12, anchor.y - 3)})`}>
+                                <rect
+                                  x={0}
+                                  y={-10}
+                                  width={tagWidth}
+                                  height={11.5}
+                                  rx={2.5}
+                                  fill={isSelected || isHovered ? color : "#ffffff"}
+                                  stroke={color}
+                                  strokeWidth={0.8}
+                                />
+                                <text
+                                  x={5}
+                                  y={-2}
+                                  fill={isSelected || isHovered ? "#ffffff" : color}
+                                  fontSize={7.2}
+                                  fontFamily="IBM Plex Mono, monospace"
+                                  fontWeight={600}
+                                >
+                                  {labelText}
+                                </text>
+                              </g>
+                            )}
                           </g>
                         );
                       })}
                     </svg>
                   )}
+
+                  {/* Unified Single-PDF HTML Redline Overlay: zero-overlap left-gutter markers, deletion tear-lines & active callout */}
+                  {unifiedMode && viewMode === "reflow" && (pageBoxes.length > 0 || pageSeams.length > 0) && (() => {
+                    const placedRailY: number[] = [];
+                    const firstBoxByFinding = pageBoxes.filter((b) => b.isFirstOnPage);
+
+                    // Left-margin gutter markers (inside empty left page margin -> 0px text overlap!).
+                    const railNodes = firstBoxByFinding.map(({ finding, box }) => {
+                      const isActive = selectedFindingId === finding.id || hoveredFindingId === finding.id;
+                      const isHigh = finding.severity === "HIGH";
+                      const isAdded = finding.boxesA.length === 0;
+                      const isMoved = finding.category === "CLAUSE_MOVED";
+                      let yPx = Math.max(4, box.rect[1] * zoom);
+                      while (placedRailY.some((py) => Math.abs(py - yPx) < 16)) {
+                        yPx += 16;
+                      }
+                      placedRailY.push(yPx);
+
+                      const bg = isMoved
+                        ? "#4338ca"
+                        : isHigh
+                          ? "#b45309"
+                          : isAdded
+                            ? "#047857"
+                            : "#1d4ed8";
+                      const sym = isMoved ? "⇄" : isHigh ? "!" : isAdded ? "+" : "~";
+                      return (
+                        <button
+                          key={`rail-${finding.id}`}
+                          type="button"
+                          onClick={() => onSelectFinding(finding.id)}
+                          onMouseEnter={() => onHoverFinding(finding.id)}
+                          onMouseLeave={() => onHoverFinding(null)}
+                          style={{
+                            position: "absolute",
+                            left: "6px",
+                            top: `${yPx}px`,
+                            zIndex: isActive ? 22 : 12,
+                            pointerEvents: "auto",
+                            padding: "1px 5px",
+                            borderRadius: "3px",
+                            border: "none",
+                            background: bg,
+                            color: "#ffffff",
+                            fontFamily: "var(--sd-font-mono)",
+                            fontSize: "9.5px",
+                            fontWeight: 600,
+                            lineHeight: 1.35,
+                            cursor: "pointer",
+                            opacity: isActive ? 1 : 0.86,
+                            boxShadow: isActive ? "0 0 0 2px #0f0f0f" : "none",
+                          }}
+                          title={`${finding.id}: ${finding.title}`}
+                        >
+                          {sym} {finding.id.replace("F-00", "").replace("F-0", "")}
+                        </button>
+                      );
+                    });
+
+                    // Active (selected or hovered) rich before -> after floating callout clamped cleanly inside page bounds.
+                    const activeId = hoveredFindingId ?? selectedFindingId;
+                    const activeBoxItem = activeId ? firstBoxByFinding.find((b) => b.finding.id === activeId) : undefined;
+                    let activeCalloutNode: React.ReactNode = null;
+                    if (activeBoxItem) {
+                      const { finding, box } = activeBoxItem;
+                      const xPct = (box.rect[0] / meta.pdfWidth) * 100;
+                      const bottomPx = box.rect[3] * zoom;
+                      const cardHeightPx = meta.pdfHeight * zoom;
+                      const placeAbove = bottomPx > cardHeightPx - 56;
+                      activeCalloutNode = (
+                        <div
+                          key={`callout-${finding.id}`}
+                          className="sd-unified-callout"
+                          onClick={() => onSelectFinding(finding.id)}
+                          style={{
+                            left: `${Math.min(50, Math.max(8, xPct))}%`,
+                            top: placeAbove ? `${Math.max(4, box.rect[1] * zoom - 34)}px` : `${bottomPx + 6}px`,
+                          }}
+                        >
+                          <span className="sd-badge sd-badge-neutral" style={{ padding: "1px 5px", fontSize: "9.5px" }}>
+                            {finding.id}
+                          </span>
+                          {finding.beforeText && finding.boxesA.length > 0 && (
+                            <span style={{ color: "var(--sd-del)", textDecoration: "line-through" }}>
+                              {finding.beforeText.slice(0, 44)}{finding.beforeText.length > 44 ? "…" : ""}
+                            </span>
+                          )}
+                          {finding.beforeText && finding.afterText && (
+                            <span style={{ color: "var(--sd-quiet)" }}>→</span>
+                          )}
+                          {finding.afterText && (
+                            <span
+                              style={{
+                                color:
+                                  finding.severity === "HIGH"
+                                    ? "var(--sd-high)"
+                                    : finding.boxesA.length === 0
+                                      ? "var(--sd-add)"
+                                      : "var(--sd-edit)",
+                                fontWeight: 600,
+                              }}
+                            >
+                              {finding.afterText.slice(0, 48)}{finding.afterText.length > 48 ? "…" : ""}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    }
+
+                    // Pure deletions anchored cleanly right BELOW their crimson dashed tear-line on Document B (0 overlap on row above).
+                    const deletionNodes = pageSeams.map(({ finding, anchor }) => {
+                      const isActive = selectedFindingId === finding.id || hoveredFindingId === finding.id;
+                      const leftPct = Math.min(18, Math.max(7, (anchor.x0 / meta.pdfWidth) * 100));
+                      const topPx = Math.min(meta.pdfHeight * zoom - 24, anchor.y * zoom + 2);
+                      const delPreview = (finding.beforeText ?? finding.title).replace(/\s+/g, " ").trim();
+                      return (
+                        <button
+                          key={`del-pill-${finding.id}`}
+                          type="button"
+                          className="sd-unified-del-pill"
+                          onClick={() => onSelectFinding(finding.id)}
+                          onMouseEnter={() => onHoverFinding(finding.id)}
+                          onMouseLeave={() => onHoverFinding(null)}
+                          style={{
+                            left: `${leftPct}%`,
+                            top: `${topPx}px`,
+                            whiteSpace: isActive ? "normal" : "nowrap",
+                            zIndex: isActive ? 26 : 16,
+                            fontSize: "9.5px",
+                            padding: "1px 7px",
+                          }}
+                          title={finding.title}
+                        >
+                          <strong>− {finding.id} Removed:</strong>{" "}
+                          <span style={{ textDecoration: "line-through" }}>
+                            {delPreview.slice(0, isActive ? 180 : 62)}
+                            {delPreview.length > (isActive ? 180 : 62) ? "…" : ""}
+                          </span>
+                        </button>
+                      );
+                    });
+
+                    return (
+                      <div style={{ position: "absolute", inset: 0, pointerEvents: "none" }}>
+                        {railNodes}
+                        {deletionNodes}
+                        {activeCalloutNode}
+                      </div>
+                    );
+                  })()}
                 </div>
                 <span className="sd-mono" style={{ fontSize: "11px", color: "var(--sd-quiet)" }}>
                   {label} · Page {meta.pageNum}
