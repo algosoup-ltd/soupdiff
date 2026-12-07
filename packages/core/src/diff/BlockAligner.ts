@@ -109,25 +109,68 @@ export function diffParagraphBlocks(
   });
 
   // Pass 1: exact text anchors (ignoring page/y coordinates completely -> R1 reflow immunity).
+  // Match unique exact anchors first, then pair duplicate exact blocks monotonically using
+  // relative document progress so page insertions never mis-pair tiny duplicate tokens (e.g. math symbols).
+  const exactCountA = new Map<string, number>();
+  blocksA.forEach((a) => {
+    const key = a.text.replace(/\s+/g, " ").trim();
+    exactCountA.set(key, (exactCountA.get(key) ?? 0) + 1);
+  });
+
+  // Pass 1a: Unique exact anchors (1-to-1 globally -> guaranteed true anchors).
   blocksA.forEach((a, idxA) => {
     const key = a.text.replace(/\s+/g, " ").trim();
     const candidates = exactIndexB.get(key);
+    if (!candidates || candidates.length !== 1 || exactCountA.get(key) !== 1) return;
+    const idxB = candidates[0]!;
+    matchedA.add(idxA);
+    matchedB.add(idxB);
+    pairs.push({ idxA, idxB, similarity: 1, exactFull: true });
+  });
+
+  // Pass 1b: Duplicate exact blocks matched monotonically relative to nearest preceding anchor.
+  let lastAnchorB = -1;
+  const anchorByA = new Map<number, number>(pairs.map((p) => [p.idxA, p.idxB]));
+  blocksA.forEach((a, idxA) => {
+    if (matchedA.has(idxA)) {
+      const b = anchorByA.get(idxA);
+      if (b !== undefined && b > lastAnchorB) lastAnchorB = b;
+      return;
+    }
+    const key = a.text.replace(/\s+/g, " ").trim();
+    const candidates = exactIndexB.get(key);
     if (!candidates || candidates.length === 0) return;
-    // Prefer closest relative position when duplicate headings/lines exist.
+
+    // Prefer first unused candidate at or after lastAnchorB to preserve reading order across reflows.
     let chosenPos = -1;
     let bestDist = Infinity;
+    const relTarget = (idxA / Math.max(1, blocksA.length)) * blocksB.length;
     for (let k = 0; k < candidates.length; k++) {
       const idxB = candidates[k]!;
       if (matchedB.has(idxB)) continue;
-      const dist = Math.abs(idxA - idxB);
-      if (dist < bestDist) {
-        bestDist = dist;
-        chosenPos = idxB;
+      if (idxB >= lastAnchorB) {
+        const dist = idxB - lastAnchorB;
+        if (dist < bestDist) {
+          bestDist = dist;
+          chosenPos = idxB;
+        }
+      }
+    }
+    if (chosenPos === -1) {
+      for (let k = 0; k < candidates.length; k++) {
+        const idxB = candidates[k]!;
+        if (matchedB.has(idxB)) continue;
+        const dist = Math.abs(idxB - relTarget);
+        if (dist < bestDist) {
+          bestDist = dist;
+          chosenPos = idxB;
+        }
       }
     }
     if (chosenPos !== -1) {
       matchedA.add(idxA);
       matchedB.add(chosenPos);
+      if (chosenPos > lastAnchorB) lastAnchorB = chosenPos;
       pairs.push({ idxA, idxB: chosenPos, similarity: 1, exactFull: true });
     }
   });
@@ -182,8 +225,14 @@ export function diffParagraphBlocks(
     for (const j of candidates) {
       if (matchedB.has(j)) continue;
       const sim = blockSimilarity(na, normB[j]!);
-      if (sim >= 0.52) {
-        scored.push({ idxA: i, idxB: j, sim });
+      const leadA = blocksA[i]!.headingPrefix ?? blocksA[i]!.text.match(LEADING_NUM_RE)?.[0].trim();
+      const leadB = blocksB[j]!.headingPrefix ?? blocksB[j]!.text.match(LEADING_NUM_RE)?.[0].trim();
+      const sameHeadingPrefix = leadA !== undefined && leadA === leadB;
+      // Short numbered headings ("3. Timestamp Server" -> "3. hashclock Server") lose their
+      // shared leading number during normalizeForMatch; boost threshold when prefix matches.
+      const minSim = sameHeadingPrefix ? 0.44 : 0.52;
+      if (sim >= minSim) {
+        scored.push({ idxA: i, idxB: j, sim: sameHeadingPrefix ? Math.max(sim, 0.55) : sim });
       }
     }
   }
@@ -196,11 +245,19 @@ export function diffParagraphBlocks(
     pairs.push({ idxA: cand.idxA, idxB: cand.idxB, similarity: cand.sim, exactFull: false });
   }
 
-  // Detect true order inversions ("moved clauses") against monotonically ordered anchor pairs.
+  // Detect true order inversions ("moved clauses") strictly among substantive prose/clause blocks
+  // (ignoring tiny <=3-word math/diagram fragments that legitimately duplicate across LaTeX pages).
+  const isSubstantiveBlock = (b: ParagraphBlock): boolean => {
+    const words = b.text.trim().split(/\s+/).filter(Boolean);
+    return words.length >= 5 || (b.headingPrefix !== undefined && words.length >= 3);
+  };
   const orderedByA = [...pairs].sort((x, y) => x.idxA - y.idxA);
+  const substantivePairs = orderedByA.filter(
+    (p) => isSubstantiveBlock(blocksA[p.idxA]!) && isSubstantiveBlock(blocksB[p.idxB]!),
+  );
   const movedSet = new Set<BlockPair>();
-  for (let i = 0; i < orderedByA.length; i++) {
-    const p = orderedByA[i]!;
+  for (let i = 0; i < substantivePairs.length; i++) {
+    const p = substantivePairs[i]!;
     const a = blocksA[p.idxA]!;
     const b = blocksB[p.idxB]!;
     const prefixChanged =
@@ -208,9 +265,8 @@ export function diffParagraphBlocks(
       b.headingPrefix !== undefined &&
       a.headingPrefix !== b.headingPrefix;
 
-    // Count how many matched neighbours crossed order around this pair.
     let inversions = 0;
-    for (const other of orderedByA) {
+    for (const other of substantivePairs) {
       if (other === p) continue;
       if ((other.idxA < p.idxA && other.idxB > p.idxB) || (other.idxA > p.idxA && other.idxB < p.idxB)) {
         inversions++;
@@ -367,8 +423,9 @@ export function diffParagraphBlocks(
     }
   }
 
-  // Helper: detects standalone section headings (e.g. "3. REPRESENTATIONS & COMPLETION MECHANICS")
-  // so contiguous newly inserted/deleted heading + child sub-clause (e.g. "3.1 Warranties...") merge cleanly.
+  // Helper: detects standalone section headings (e.g. "3. REPRESENTATIONS & COMPLETION MECHANICS"
+  // or ALL-CAPS addendum/schedule banners) so contiguous newly inserted/deleted heading + child
+  // sub-clauses or unnumbered section body paragraphs merge cleanly.
   const isStandaloneSectionHeading = (block: ParagraphBlock): boolean => {
     const clean = block.text.replace(/\s+/g, " ").trim();
     if (clean.length > 90) return false;
@@ -376,7 +433,10 @@ export function diffParagraphBlocks(
     if (barePrefix && /^\d+$/.test(barePrefix) && !/[a-z]/.test(clean)) {
       return true;
     }
-    return /^(?:SECTION|ARTICLE|PART|SCHEDULE|EXHIBIT)\s+[A-Z0-9]+/i.test(clean) && clean.split(" ").length <= 12;
+    if (/^(?:SECTION|ARTICLE|PART|SCHEDULE|EXHIBIT)\s+[A-Z0-9]+/i.test(clean) && clean.split(" ").length <= 12) {
+      return true;
+    }
+    return !block.headingPrefix && clean.length >= 8 && !/[a-z]/.test(clean) && /[A-Z]{3,}/.test(clean);
   };
 
   const isChildOfSectionHeading = (head: ParagraphBlock, next: ParagraphBlock): boolean => {
@@ -384,6 +444,9 @@ export function diffParagraphBlocks(
     const headBase = head.headingPrefix?.replace(/[.)]+$/, "");
     if (headBase && next.headingPrefix) {
       return next.headingPrefix.startsWith(`${headBase}.`);
+    }
+    if (!head.headingPrefix && !next.headingPrefix && !isStandaloneSectionHeading(next)) {
+      return true;
     }
     return false;
   };

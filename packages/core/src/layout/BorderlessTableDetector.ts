@@ -32,10 +32,35 @@ function buildColumnarLines(page: PageGeometry, excluded: Set<TextRun>): Columna
   const yGroups: TextRun[][] = [];
   for (const run of sorted) {
     const last = yGroups[yGroups.length - 1];
-    if (
-      last &&
-      Math.abs(last[0]!.rect.y0 - run.rect.y0) <= Math.max(3.5, Math.min(last[0]!.fontSize, run.fontSize) * 0.45)
-    ) {
+    let joined = false;
+    if (last) {
+      let dom = last[0]!;
+      let domLen = dom.text.trim().length;
+      for (let i = 1; i < last.length; i++) {
+        const len = last[i]!.text.trim().length;
+        if (len > domLen) {
+          dom = last[i]!;
+          domLen = len;
+        }
+      }
+      const tol = Math.max(3.5, Math.min(dom.fontSize, run.fontSize) * 0.45);
+      if (Math.abs(dom.rect.y0 - run.rect.y0) <= tol) {
+        joined = true;
+      } else {
+        const domH = Math.max(0.1, dom.rect.y1 - dom.rect.y0);
+        const runH = Math.max(0.1, run.rect.y1 - run.rect.y0);
+        const overlapY = Math.min(dom.rect.y1, run.rect.y1) - Math.max(dom.rect.y0, run.rect.y0);
+        const runMidY = (run.rect.y0 + run.rect.y1) / 2;
+        if (
+          overlapY >= Math.min(domH, runH) * 0.55 &&
+          runMidY >= dom.rect.y0 - 0.5 &&
+          runMidY <= dom.rect.y1 + 0.5
+        ) {
+          joined = true;
+        }
+      }
+    }
+    if (joined && last) {
       last.push(run);
     } else {
       yGroups.push([run]);

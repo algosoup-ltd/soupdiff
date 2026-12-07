@@ -91,68 +91,114 @@ export function diffTables(
     const tB = tablesB[bestIdx]!;
     const tableLabel = tB.title ?? tA.title ?? "Schedule Table";
 
-    const mapA = new Map<string, TableRow>();
-    for (const r of tA.rows) mapA.set(r.rowKey, r);
-    const mapB = new Map<string, TableRow>();
-    for (const r of tB.rows) mapB.set(r.rowKey, r);
+    const rowFullSig = (r: TableRow): string =>
+      r.cells.map((c) => c.text.replace(/\s+/g, " ").trim().toLowerCase()).join("||");
+
+    // Pass 0: Match exact identical rows 1-to-1 first so duplicate row keys (e.g. multiple "Reserved"
+    // or "Total" rows in IANA registries & financial tables) cancel cleanly with 0 false positives.
+    const matchedRowA = new Map<number, number>(); // ai -> bi
+    const matchedRowB = new Map<number, number>(); // bi -> ai
+    const exactBucketsB = new Map<string, number[]>();
+    tB.rows.forEach((r, bi) => {
+      const sig = rowFullSig(r);
+      const list = exactBucketsB.get(sig) ?? [];
+      list.push(bi);
+      exactBucketsB.set(sig, list);
+    });
+    tA.rows.forEach((r, ai) => {
+      const bucket = exactBucketsB.get(rowFullSig(r));
+      if (!bucket || bucket.length === 0) return;
+      const bi = bucket.shift()!;
+      matchedRowA.set(ai, bi);
+      matchedRowB.set(bi, ai);
+    });
+
+    // Pass 1: Match remaining rows by semantic rowKey using occurrence buckets (never overwrite duplicates).
+    const keyBucketsB = new Map<string, number[]>();
+    tB.rows.forEach((r, bi) => {
+      if (matchedRowB.has(bi)) return;
+      const list = keyBucketsB.get(r.rowKey) ?? [];
+      list.push(bi);
+      keyBucketsB.set(r.rowKey, list);
+    });
+    tA.rows.forEach((r, ai) => {
+      if (matchedRowA.has(ai)) return;
+      const bucket = keyBucketsB.get(r.rowKey);
+      if (!bucket || bucket.length === 0) return;
+      // Pick the bucket entry with highest cell overlap so duplicate keys align to their true counterpart.
+      let bestPos = 0;
+      let bestOverlap = -1;
+      for (let k = 0; k < bucket.length; k++) {
+        const candB = tB.rows[bucket[k]!]!;
+        let ov = 0;
+        for (let c = 0; c < Math.min(r.cells.length, candB.cells.length); c++) {
+          if (r.cells[c]!.text.trim() === candB.cells[c]!.text.trim()) ov++;
+        }
+        if (ov > bestOverlap) {
+          bestOverlap = ov;
+          bestPos = k;
+        }
+      }
+      const bi = bucket.splice(bestPos, 1)[0]!;
+      matchedRowA.set(ai, bi);
+      matchedRowB.set(bi, ai);
+    });
 
     // 1. Inserted rows in B (with exact insertion seam anchor on Table A!).
     for (let bi = 0; bi < tB.rows.length; bi++) {
+      if (matchedRowB.has(bi)) continue;
       const rB = tB.rows[bi]!;
-      if (!mapA.has(rB.rowKey)) {
-        // Find nearest preceding matched row in B to locate exact seam on A; else nearest following row.
-        let anchorA: SeamAnchor | undefined;
-        for (let prev = bi - 1; prev >= 0; prev--) {
-          const prevA = mapA.get(tB.rows[prev]!.rowKey);
-          if (prevA) {
-            anchorA = seamAfterRow(prevA);
+      let anchorA: SeamAnchor | undefined;
+      for (let prev = bi - 1; prev >= 0; prev--) {
+        const prevAi = matchedRowB.get(prev);
+        if (prevAi !== undefined) {
+          anchorA = seamAfterRow(tA.rows[prevAi]!);
+          break;
+        }
+      }
+      if (!anchorA) {
+        for (let next = bi + 1; next < tB.rows.length; next++) {
+          const nextAi = matchedRowB.get(next);
+          if (nextAi !== undefined) {
+            anchorA = seamBeforeRow(tA.rows[nextAi]!);
             break;
           }
         }
-        if (!anchorA) {
-          for (let next = bi + 1; next < tB.rows.length; next++) {
-            const nextA = mapA.get(tB.rows[next]!.rowKey);
-            if (nextA) {
-              anchorA = seamBeforeRow(nextA);
-              break;
-            }
-          }
-        }
-        if (!anchorA && tA.rows[0]) {
-          anchorA = seamBeforeRow(tA.rows[0]);
-        }
-
-        findings.push({
-          category: "TABLE_ROW",
-          severity: "MEDIUM",
-          title: `Row inserted: ${formatRowSummary(rB).slice(0, 72)}`,
-          afterText: formatRowSummary(rB),
-          contextLabel: `${tableLabel} · Row ${rB.cells[0]?.text || rB.rowKey}`,
-          boxesA: [],
-          boxesB: rowToPageBox(rB),
-          anchorA,
-        });
       }
+      if (!anchorA && tA.rows[0]) {
+        anchorA = seamBeforeRow(tA.rows[0]);
+      }
+
+      findings.push({
+        category: "TABLE_ROW",
+        severity: "MEDIUM",
+        title: `Row inserted: ${formatRowSummary(rB).slice(0, 72)}`,
+        afterText: formatRowSummary(rB),
+        contextLabel: `${tableLabel} · Row ${rB.cells[0]?.text || rB.rowKey}`,
+        boxesA: [],
+        boxesB: rowToPageBox(rB),
+        anchorA,
+      });
     }
 
     // 2. Deleted rows from A + cell-by-cell diffs on matched rows.
     for (let ai = 0; ai < tA.rows.length; ai++) {
       const rA = tA.rows[ai]!;
-      const rB = mapB.get(rA.rowKey);
-      if (!rB) {
+      const bi = matchedRowA.get(ai);
+      if (bi === undefined) {
         let anchorB: SeamAnchor | undefined;
         for (let prev = ai - 1; prev >= 0; prev--) {
-          const prevB = mapB.get(tA.rows[prev]!.rowKey);
-          if (prevB) {
-            anchorB = seamAfterRow(prevB);
+          const prevBi = matchedRowA.get(prev);
+          if (prevBi !== undefined) {
+            anchorB = seamAfterRow(tB.rows[prevBi]!);
             break;
           }
         }
         if (!anchorB) {
           for (let next = ai + 1; next < tA.rows.length; next++) {
-            const nextB = mapB.get(tA.rows[next]!.rowKey);
-            if (nextB) {
-              anchorB = seamBeforeRow(nextB);
+            const nextBi = matchedRowA.get(next);
+            if (nextBi !== undefined) {
+              anchorB = seamBeforeRow(tB.rows[nextBi]!);
               break;
             }
           }
@@ -173,14 +219,17 @@ export function diffTables(
         });
         continue;
       }
+      const rB = tB.rows[bi]!;
 
-      const cellsBByHeader = new Map(
-        rB.cells.map((c) => [c.colHeader.toLowerCase().trim(), c]),
-      );
+      const headersUniqueB =
+        new Set(rB.cells.map((c) => c.colHeader.toLowerCase().trim())).size === rB.cells.length;
+      const cellsBByHeader = headersUniqueB
+        ? new Map(rB.cells.map((c) => [c.colHeader.toLowerCase().trim(), c]))
+        : null;
 
       for (const cA of rA.cells) {
         const cB =
-          cellsBByHeader.get(cA.colHeader.toLowerCase().trim()) ??
+          (cellsBByHeader ? cellsBByHeader.get(cA.colHeader.toLowerCase().trim()) : undefined) ??
           rB.cells[cA.colIndex];
         if (!cB) continue;
         const normA = cA.text.replace(/\s+/g, " ").trim();

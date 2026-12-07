@@ -228,4 +228,118 @@ describe("Hardening Edge Classes — Regression Guards", () => {
     expect(rep.findings[0]!.category).toBe("NUMERIC_EDIT");
     expect(rep.findings[0]!.afterText).toContain("275");
   });
+
+  it("handles duplicate table row keys and duplicate column headers with zero identity false positives", async () => {
+    const makeTablePdf = (v2: boolean) =>
+      buildLinesPdf([
+        {
+          lines: [{ x: 54, y: 785, text: "IANA FRAME REGISTRY", bold: true }],
+          tables: [
+            {
+              x: 54,
+              topY: 770,
+              rowH: 20,
+              colWidths: [90, 120, 120],
+              rows: [
+                ["Code", "Value", "Value"],
+                ["Reserved", "0x0001", "RFC 9114"],
+                ["Reserved", v2 ? "0x0250" : "0x0100", "RFC 9114"],
+                ["Reserved", "0x0003", "RFC 9114"],
+              ],
+            },
+          ],
+        },
+      ]);
+
+    const pdfA = await makeTablePdf(false);
+    const pdfB = await makeTablePdf(true);
+
+    // Identity invariance: comparing identical duplicate-key/header table must emit 0 findings.
+    const ident = await comparePdfs(pdfA, pdfA);
+    expect(ident.findings).toHaveLength(0);
+
+    // Single cell edit inside duplicate-key rows must emit exactly 1 finding.
+    const rep = await comparePdfs(pdfA, pdfB);
+    expect(rep.findings).toHaveLength(1);
+    expect(rep.findings[0]!.beforeText).toContain("0x0100");
+    expect(rep.findings[0]!.afterText).toContain("0x0250");
+  });
+
+  it("keeps inline smaller-font / superscript-adjacent tokens inside the same visual line and paragraph", async () => {
+    const makeInlinePdf = (v2: boolean) =>
+      buildLinesPdf([
+        {
+          lines: [
+            { x: 54, y: 760, text: "The TIN provided", size: 8.5 },
+            { x: 132, y: v2 ? 759 : 760, text: v2 ? "may" : "must", size: v2 ? 5.5 : 8.5 },
+            { x: 158, y: 760, text: "match the name given on line 1 to avoid", size: 8.5 },
+            { x: 54, y: 748, text: "backup withholding under federal regulations.", size: 8.5 },
+          ],
+        },
+      ]);
+
+    const rep = await comparePdfs(await makeInlinePdf(false), await makeInlinePdf(true));
+    expect(rep.findings).toHaveLength(1);
+    expect(rep.findings[0]!.category).toBe("MODAL_NEGATION");
+    expect(rep.findings[0]!.severity).toBe("HIGH");
+  });
+
+  it("suppresses centered bottom standalone page numbers in the 88%-92.5% OpenOffice/LaTeX band", async () => {
+    const makePagedPdf = (v2: boolean) =>
+      buildLinesPdf([
+        {
+          lines: [
+            { x: 54, y: 760, text: `1. Scope. Payment due within ${v2 ? "45 days" : "30 days"} of invoice.` },
+            // y=82 from bottom on 842pt page -> top-down y0 = 760 -> ratio = 0.903 (inside 88%-92.5% band)
+            { x: 295, y: 82, text: "1", size: 9 },
+          ],
+        },
+        ...(v2
+          ? [
+              {
+                lines: [
+                  { x: 54, y: 760, text: "INSERTED ADDENDUM SCHEDULE", bold: true },
+                  { x: 54, y: 742, text: "This addendum shifts downstream pages by one." },
+                  { x: 295, y: 82, text: "2", size: 9 },
+                ],
+              },
+            ]
+          : []),
+        {
+          lines: [
+            { x: 54, y: 760, text: "2. Governing Law. This agreement is governed by English law." },
+            { x: 295, y: 82, text: v2 ? "3" : "2", size: 9 },
+          ],
+        },
+      ]);
+
+    const rep = await comparePdfs(await makePagedPdf(false), await makePagedPdf(true));
+    expect(rep.findings).toHaveLength(2);
+    expect(rep.findings.some((f) => f.category === "NUMERIC_EDIT" && f.afterText?.includes("45"))).toBe(true);
+    expect(rep.findings.some((f) => f.afterText?.includes("ADDENDUM"))).toBe(true);
+  });
+
+  it("pairs short numbered headings edited by a single word instead of emitting delete plus insert", async () => {
+    const pdfA = await buildLinesPdf([
+      {
+        lines: [
+          { x: 54, y: 760, text: "3. Timestamp Server", bold: true, size: 12 },
+          { x: 54, y: 740, text: "The solution begins with a server hashing blocks of items." },
+        ],
+      },
+    ]);
+    const pdfB = await buildLinesPdf([
+      {
+        lines: [
+          { x: 54, y: 760, text: "3. hashclock Server", bold: true, size: 12 },
+          { x: 54, y: 740, text: "The solution begins with a server hashing blocks of items." },
+        ],
+      },
+    ]);
+
+    const rep = await comparePdfs(pdfA, pdfB);
+    expect(rep.findings).toHaveLength(1);
+    expect(rep.findings[0]!.beforeText).toContain("Timestamp");
+    expect(rep.findings[0]!.afterText).toContain("hashclock");
+  });
 });

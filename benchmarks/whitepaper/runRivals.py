@@ -357,13 +357,7 @@ def main() -> None:
             "ssibb": run_ssibb(pdf_a, pdf_b),
             "vslavik": run_vslavik(pdf_a, pdf_b),
         }
-    identity_ids = [
-        "wp-01-msa-heavy",
-        "wp-07-sec-2col",
-        "wp-09-borderless-gaap",
-        "wp-17-chrome-saas",
-        "wp-19-libreoffice-msa",
-    ]
+    identity_ids = [e["id"] for e in manifest[:5]]
     ident = {}
     for pid in identity_ids:
         entry = next(e for e in manifest if e["id"] == pid)

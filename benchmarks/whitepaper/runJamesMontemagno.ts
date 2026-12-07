@@ -67,7 +67,8 @@ async function main(): Promise<void> {
     computeTextDiff: (a: string, b: string) => DiffPart[];
   };
 
-  const corpusDir = resolve("benchmarks/whitepaper/corpus");
+  const corpusDir = resolve(process.argv[2] ?? "benchmarks/whitepaper/corpus");
+  const outPath = resolve(process.argv[3] ?? "benchmarks/whitepaper/results/jamesmontemagno_whitepaper.json");
   const manifest = JSON.parse(await readFile(join(corpusDir, "manifest.json"), "utf8")) as WhitepaperArchetypeSpec[];
 
   // Warm up once
@@ -92,13 +93,7 @@ async function main(): Promise<void> {
     pairs[spec.id] = await runPair(join(corpusDir, spec.fileA), join(corpusDir, spec.fileB));
   }
 
-  const identityIds = [
-    "wp-01-msa-heavy",
-    "wp-07-sec-2col",
-    "wp-09-borderless-gaap",
-    "wp-17-chrome-saas",
-    "wp-19-libreoffice-msa",
-  ];
+  const identityIds = manifest.slice(0, 5).map((m) => m.id);
   const identity: Record<string, number> = {};
   for (const pid of identityIds) {
     const spec = manifest.find((m) => m.id === pid)!;
@@ -106,9 +101,7 @@ async function main(): Promise<void> {
     identity[pid] = r.hunks.length;
   }
 
-  const outDir = resolve("benchmarks/whitepaper/results");
-  await mkdir(outDir, { recursive: true });
-  const outPath = join(outDir, "jamesmontemagno_whitepaper.json");
+  await mkdir(resolve(outPath, ".."), { recursive: true });
   await writeFile(outPath, JSON.stringify({ pairs, identity }, null, 2));
   console.log(`Saved jamesmontemagno/pdf-diff (TS/PDF.js) results across ${manifest.length} pairs -> ${outPath}`);
 }

@@ -27,6 +27,37 @@ const CLAUSE_PREFIX_RE =
 const SECTION_HEADING_RE =
   /^\s*(?:ITEM\s+\d+|SCHEDULE\s+[A-Z0-9]+|TABLE\s+\d+|SECTION\s+\d+|ARTICLE\s+\d+|ANNEX\s+[A-Z0-9]+|FIGURE\s+\d+|NOTE\s+\d+|CLAUSE\s+\d+|APPENDIX\s+[A-Z0-9]+)/i;
 
+function belongsToVisualLine(group: TextRun[], run: TextRun): boolean {
+  // Compare against the character-dominant run in the group rather than group[0] alone
+  // so a leading superscript (e.g. "10^19" sitting 1-2pt higher) never ejects normal or
+  // smaller-font tokens on the same visual line.
+  let dom = group[0]!;
+  let domLen = dom.text.trim().length;
+  for (let i = 1; i < group.length; i++) {
+    const r = group[i]!;
+    const len = r.text.trim().length;
+    if (len > domLen) {
+      dom = r;
+      domLen = len;
+    }
+  }
+  const tol = Math.max(3.5, Math.min(dom.fontSize, run.fontSize) * 0.45);
+  if (Math.abs(dom.rect.y0 - run.rect.y0) <= tol) {
+    return true;
+  }
+  // Vertical-containment check for inline smaller-font runs (subscripts, footnotes, inline edits)
+  // whose vertical interval sits squarely inside the dominant run's vertical box.
+  const domH = Math.max(0.1, dom.rect.y1 - dom.rect.y0);
+  const runH = Math.max(0.1, run.rect.y1 - run.rect.y0);
+  const overlapY = Math.min(dom.rect.y1, run.rect.y1) - Math.max(dom.rect.y0, run.rect.y0);
+  const runMidY = (run.rect.y0 + run.rect.y1) / 2;
+  return (
+    overlapY >= Math.min(domH, runH) * 0.55 &&
+    runMidY >= dom.rect.y0 - 0.5 &&
+    runMidY <= dom.rect.y1 + 0.5
+  );
+}
+
 function buildVisualLines(
   runs: TextRun[],
   pageIndex: number,
@@ -38,10 +69,7 @@ function buildVisualLines(
 
   for (const run of sorted) {
     const last = groups[groups.length - 1];
-    if (
-      last &&
-      Math.abs(last[0]!.rect.y0 - run.rect.y0) <= Math.max(3.5, Math.min(last[0]!.fontSize, run.fontSize) * 0.45)
-    ) {
+    if (last && belongsToVisualLine(last, run)) {
       last.push(run);
     } else {
       groups.push([run]);
@@ -66,16 +94,21 @@ function buildVisualLines(
     const y0 = Math.min(...ordered.map((r) => r.rect.y0));
     const x1 = Math.max(...ordered.map((r) => r.rect.x1));
     const y1 = Math.max(...ordered.map((r) => r.rect.y1));
-    const avgFontSize = ordered.reduce((s, r) => s + r.fontSize, 0) / ordered.length;
-    const boldChars = ordered.filter((r) => r.isBold).reduce((s, r) => s + r.text.length, 0);
-    const totalChars = ordered.reduce((s, r) => s + r.text.length, 0);
+    // Character-weighted average font size so a 3-char inline subscript/footnote/edited word
+    // never drags a 70-char body line's fontSize down enough to fracture its paragraph.
+    const totalChars = ordered.reduce((s, r) => s + r.text.trim().length, 0);
+    const weightedFontSize =
+      totalChars > 0
+        ? ordered.reduce((s, r) => s + r.fontSize * r.text.trim().length, 0) / totalChars
+        : ordered.reduce((s, r) => s + r.fontSize, 0) / ordered.length;
+    const boldChars = ordered.filter((r) => r.isBold).reduce((s, r) => s + r.text.trim().length, 0);
     return {
       pageIndex,
       regionIndex,
       runs: ordered,
       text: text.trim(),
       rect: { x0, y0, x1, y1 },
-      fontSize: avgFontSize,
+      fontSize: weightedFontSize,
       isBold: totalChars > 0 && boldChars / totalChars >= 0.75,
     };
   });
@@ -100,13 +133,31 @@ function shouldStartNewParagraph(
     return true;
   }
   if (Math.abs(prev.fontSize - cur.fontSize) >= 1.5) {
-    return true;
+    // Allow a smaller-font continuation on the very next normal-spaced line when the previous
+    // body sentence is unfinished (e.g. inline math/numeric tail "has dimension\n4096").
+    const prevTrim = prev.text.trim();
+    const curTrim = cur.text.trim();
+    const isSmallerSentenceTail =
+      prev.pageIndex === cur.pageIndex &&
+      prev.regionIndex === cur.regionIndex &&
+      !prev.isBold &&
+      !cur.isBold &&
+      /[a-z]/.test(prevTrim) &&
+      cur.fontSize < prev.fontSize &&
+      curTrim.split(/\s+/).length <= 6 &&
+      !/[.!?:"”)]$/.test(prevTrim) &&
+      cur.rect.y0 - prev.rect.y0 <= Math.max(medianLineStep, prev.fontSize * 1.28) * 1.38 &&
+      !(curTrim.length >= 4 && !/[a-z]/.test(curTrim) && /[A-Z]{3,}/.test(curTrim));
+    if (!isSmallerSentenceTail) {
+      return true;
+    }
   }
 
-  // Same page and same column region: check vertical line gap.
+  // Same page and same column region: check vertical line gap (respecting local larger-font pages).
   if (prev.pageIndex === cur.pageIndex && prev.regionIndex === cur.regionIndex) {
     const step = cur.rect.y0 - prev.rect.y0;
-    if (step > medianLineStep * 1.38) {
+    const effectiveStep = Math.max(medianLineStep, Math.max(prev.fontSize, cur.fontSize) * 1.28);
+    if (step > effectiveStep * 1.38) {
       return true;
     }
     return false;

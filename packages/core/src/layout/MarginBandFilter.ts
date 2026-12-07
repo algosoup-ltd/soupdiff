@@ -7,6 +7,10 @@ export interface MarginFilterResult {
 
 const TOP_BAND_RATIO = 0.068;
 const BOTTOM_BAND_RATIO = 0.075;
+// Classic Word/OpenOffice/LaTeX documents often place centered standalone page numbers
+// at 88%-92.5% page height; allow pure page-number signatures up to 12% from the bottom.
+const BOTTOM_PAGE_NUM_BAND_RATIO = 0.12;
+const PURE_PAGE_NUMBER_SIG_RE = /^[-–—\s]*(?:page\s+)?#(?:\s*(?:of|\/)\s*#)?[-–—\s]*$/;
 
 const BODY_CLAUSE_START_RE = /^\s*(?:clause\s+\d+|article\s+\d+|\d+\.\d+\s+[A-Z])/i;
 
@@ -71,8 +75,14 @@ export function filterRepeatingMargins(pages: PageGeometry[]): MarginFilterResul
   });
 
   const pageBottomLines = pages.map((page) => {
-    const bottomRuns = page.runs.filter((r) => r.rect.y0 >= page.height * (1 - BOTTOM_BAND_RATIO));
-    const lines = groupBandLines(bottomRuns);
+    const bottomRuns = page.runs.filter((r) => r.rect.y0 >= page.height * (1 - BOTTOM_PAGE_NUM_BAND_RATIO));
+    const lines = groupBandLines(bottomRuns).filter((line) => {
+      const minY0 = Math.min(...line.runs.map((r) => r.rect.y0));
+      if (minY0 >= page.height * (1 - BOTTOM_BAND_RATIO)) {
+        return true;
+      }
+      return PURE_PAGE_NUMBER_SIG_RE.test(line.signature);
+    });
     for (const line of lines) {
       if (!line.signature) continue;
       let set = bottomSigPages.get(line.signature);

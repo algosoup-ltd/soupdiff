@@ -228,7 +228,7 @@ function calcPrf(x: { tp: number; fp: number; fn: number }) {
 }
 
 async function main(): Promise<void> {
-  const corpusDir = resolve("benchmarks/whitepaper/corpus");
+  const corpusDir = resolve(process.argv[4] ?? "benchmarks/whitepaper/corpus");
   const pyRivalsPath = process.argv[2] ? resolve(process.argv[2]) : null;
   const jmRivalsPath = process.argv[3] ? resolve(process.argv[3]) : null;
 
@@ -413,8 +413,8 @@ async function main(): Promise<void> {
     });
   }
 
-  // Identity invariant (5 diverse PDFs compared against themselves)
-  const identIds = ["wp-01-msa-heavy", "wp-07-sec-2col", "wp-09-borderless-gaap", "wp-17-chrome-saas", "wp-19-libreoffice-msa"];
+  // Identity invariant (up to 5 diverse PDFs compared against themselves)
+  const identIds = manifest.slice(0, 5).map((m) => m.id);
   for (const pid of identIds) {
     const spec = manifest.find((m) => m.id === pid)!;
     const bytes = new Uint8Array(await readFile(join(corpusDir, spec.fileA)));
