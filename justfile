@@ -32,3 +32,7 @@ bench: build
   pnpm exec tsx benchmarks/runBench.ts
 
 eval: bench
+
+# Score soupdiff head-to-head against OSS rivals JSON output (kdyy88/diff, JoshData/pdf-diff, vslavik/diff-pdf)
+bench-oss rivals_json: build
+  pnpm exec tsx benchmarks/compareOss.ts "{{rivals_json}}"
