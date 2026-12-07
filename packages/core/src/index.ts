@@ -17,6 +17,7 @@ import { detectJointTwoColumnGutter } from "./layout/ColumnSegmenter.js";
 import { stitchParagraphs } from "./layout/ParagraphStitcher.js";
 import { diffTables } from "./diff/TableDiffer.js";
 import { diffParagraphBlocks } from "./diff/BlockAligner.js";
+import { diffVisualRegions } from "./diff/VisualRegionDiffer.js";
 
 export * from "./types/index.js";
 export { PdfExtractionError, type PdfExtractor } from "./extract/PdfExtractor.js";
@@ -190,11 +191,12 @@ export async function comparePdfs(
     syncAnchors,
     renumberedClauses,
   } = diffParagraphBlocks(parasA, parasB);
+  const visualFindings = diffVisualRegions(filteredA.pages, filteredB.pages);
 
   reportProgress?.("diffing_tokens", 0.92);
   // Canonical default order: strict Document Reading Order (page -> y -> x -> severity tie-break)
   // so Page 1 insertions sit right where they occur instead of jumping below Page 3 findings.
-  const combined = [...tableFindings, ...paraFindings].sort(
+  const combined = [...tableFindings, ...paraFindings, ...visualFindings].sort(
     (x, y) =>
       sortKeyPage(x) - sortKeyPage(y) ||
       Math.round(sortKeyY(x) / 6) - Math.round(sortKeyY(y) / 6) ||
@@ -207,9 +209,7 @@ export async function comparePdfs(
     id: `F-${String(idx + 1).padStart(3, "0")}`,
   }));
 
-  const highRiskChanges = findings.filter(
-    (f) => f.category === "NUMERIC_EDIT" || f.category === "MODAL_NEGATION",
-  ).length;
+  const highRiskChanges = findings.filter((f) => f.severity === "HIGH").length;
   const tableChanges = findings.filter(
     (f) =>
       f.category === "TABLE_ROW" ||

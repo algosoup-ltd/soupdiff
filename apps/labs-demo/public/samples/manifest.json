@@ -15,7 +15,7 @@
       "shall → shall not HIGH negation"
     ],
     "bytesA": 11694,
-    "bytesB": 13244
+    "bytesB": 13246
   },
   {
     "id": "sec-filing",
@@ -32,7 +32,7 @@
       "must disclose → may elect to disclose"
     ],
     "bytesA": 6923,
-    "bytesB": 7185
+    "bytesB": 7184
   },
   {
     "id": "rate-card",
@@ -48,8 +48,8 @@
       "99.95% → 99.90% SLA & date change",
       "Removed deprecated add-on row"
     ],
-    "bytesA": 6173,
-    "bytesB": 6394
+    "bytesA": 6174,
+    "bytesB": 6395
   },
   {
     "id": "tech-spec",
@@ -66,7 +66,7 @@
       "must verify → should verify HIGH modal"
     ],
     "bytesA": 5290,
-    "bytesB": 5287
+    "bytesB": 5288
   },
   {
     "id": "offer-letter",
@@ -82,8 +82,88 @@
       "4 years → 3 years & 12 → 6 month cliff",
       "shall be repayable → shall not be repayable"
     ],
-    "bytesA": 2243,
-    "bytesB": 2245
+    "bytesA": 2242,
+    "bytesB": 2244
+  },
+  {
+    "id": "split-schedule",
+    "title": "36-Row Multi-Page Pricing Schedule",
+    "shortLabel": "Split Table (2p)",
+    "genre": "Split Multi-Page Table (T2)",
+    "subtitle": "36-row bordered schedule splitting across Page 1 → Page 2 with repeated headers: 1 row inserted on Page 1 pushes rows across the page break plus a quiet Page 2 rate bump (£56.25 → £62.50).",
+    "fileNameA": "split-schedule-v1.pdf",
+    "fileNameB": "split-schedule-v2.pdf",
+    "highlights": [
+      "Stitches split Page 1 + Page 2 table seamlessly",
+      "Suppresses repeated continuation header",
+      "Isolates exactly 1 inserted row + 1 Page 2 cell edit"
+    ],
+    "bytesA": 7068,
+    "bytesB": 7245
+  },
+  {
+    "id": "borderless-gaap",
+    "title": "GAAP Consolidated Financial Statements",
+    "shortLabel": "Borderless GAAP (2p)",
+    "genre": "Borderless Whitespace Tables",
+    "subtitle": "Zero-border Income Statement & Balance Sheet aligned purely by whitespace columns: inserts Net R&D Spend, cuts Adjusted EBITDA £19.6M → £16.1M, hikes Net Debt £24.0M → £31.5M, and softens covenant wording.",
+    "fileNameA": "borderless-gaap-v1.pdf",
+    "fileNameB": "borderless-gaap-v2.pdf",
+    "highlights": [
+      "Zero vertical lines — pure whitespace column alignment",
+      "Net R&D Spend row inserted without cascading noise",
+      "£19.6M → £16.1M EBITDA & £24.0M → £31.5M Net Debt"
+    ],
+    "bytesA": 3454,
+    "bytesB": 3541
+  },
+  {
+    "id": "renumber-msa",
+    "title": "Mid-Contract Renumbering Cascade",
+    "shortLabel": "Renumber Cascade (2p)",
+    "genre": "Renumbering Stress Test (R4)",
+    "subtitle": "Inserting Clause 2.2 shifts 9 downstream clauses (2.2–2.10 → 2.3–2.11) while hiding two sneaky HIGH edits inside renumbered clauses (48 → 72 hours & £500,000 → £250,000).",
+    "fileNameA": "renumber-msa-v1.pdf",
+    "fileNameB": "renumber-msa-v2.pdf",
+    "highlights": [
+      "9 renumbered clauses collapsed into 1 LOW group",
+      "Zero false-positive numeric noise from 2.2 → 2.3",
+      "Still catches 48 → 72 hours & £500k → £250k HIGH"
+    ],
+    "bytesA": 3084,
+    "bytesB": 3233
+  },
+  {
+    "id": "signed-deed",
+    "title": "Executed Share Purchase Deed (Signatures & Chart)",
+    "shortLabel": "Signed Deed · SSIM (2p→3p)",
+    "genre": "Visual Signatures, Seal & Chart (V1)",
+    "subtitle": "Page-1 recital shifts the execution page from Page 2 → Page 3; Corporate Seal stays unchanged (quiet), while a swapped Director Signature and an altered Ownership Chart bar fire local SSIM findings.",
+    "fileNameA": "signed-deed-v1.pdf",
+    "fileNameB": "signed-deed-v2.pdf",
+    "highlights": [
+      "Unchanged Corporate Seal stays silent (SSIM 1.00)",
+      "Swapped wet-ink Director Signature flagged HIGH",
+      "Altered Ownership Bar Chart flagged despite identical text"
+    ],
+    "bytesA": 4482,
+    "bytesB": 5515
+  },
+  {
+    "id": "mega-credit",
+    "title": "Syndicated Revolving Credit Agreement",
+    "shortLabel": "15p→16p Credit Facility",
+    "genre": "Multi-Page Reflow Stress Test (I2)",
+    "subtitle": "15-page credit facility pushed to 16 pages by a Page-2 covenant insertion: suppresses 62 repeating headers/footers and isolates 3 surgical HIGH edits buried on Pages 6, 11, and 15.",
+    "fileNameA": "mega-credit-v1.pdf",
+    "fileNameB": "mega-credit-v2.pdf",
+    "highlights": [
+      "62 repeating headers/footers suppressed cleanly",
+      "15/16 pages red in Naive Pixel Diff vs 5 exact edits",
+      "Virtualised rendering + shifted-page jump-sync"
+    ],
+    "bytesA": 25230,
+    "bytesB": 26719
   },
   {
     "id": "scanned-exhibit",

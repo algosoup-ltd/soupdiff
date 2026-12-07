@@ -1,12 +1,124 @@
 import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
 import type {
   DocumentGeometry,
+  ExtractedImageRegion,
   PageGeometry,
   Rect,
   TextRun,
   VectorSegment,
 } from "../types/index.js";
 import { PdfExtractionError, type PdfExtractor } from "./PdfExtractor.js";
+
+const LUMA_GRID_SIZE = 16;
+
+function downsampleToLumaGrid(
+  data: Uint8Array | Uint8ClampedArray,
+  width: number,
+  height: number,
+): number[] | undefined {
+  if (width <= 0 || height <= 0 || data.length === 0) return undefined;
+  const totalPixels = width * height;
+  const channels = Math.round(data.length / totalPixels);
+  if (channels < 1 || channels > 4) return undefined;
+
+  const grid = new Array<number>(LUMA_GRID_SIZE * LUMA_GRID_SIZE);
+  for (let gy = 0; gy < LUMA_GRID_SIZE; gy++) {
+    const y0 = Math.floor((gy * height) / LUMA_GRID_SIZE);
+    const y1 = Math.max(y0 + 1, Math.floor(((gy + 1) * height) / LUMA_GRID_SIZE));
+    for (let gx = 0; gx < LUMA_GRID_SIZE; gx++) {
+      const x0 = Math.floor((gx * width) / LUMA_GRID_SIZE);
+      const x1 = Math.max(x0 + 1, Math.floor(((gx + 1) * width) / LUMA_GRID_SIZE));
+
+      let sum = 0;
+      let count = 0;
+      for (let py = y0; py < y1; py++) {
+        for (let px = x0; px < x1; px++) {
+          const idx = (py * width + px) * channels;
+          if (channels === 1) {
+            sum += data[idx] ?? 0;
+          } else {
+            const r = data[idx] ?? 0;
+            const g = data[idx + 1] ?? r;
+            const b = data[idx + 2] ?? r;
+            sum += 0.299 * r + 0.587 * g + 0.114 * b;
+          }
+          count++;
+        }
+      }
+      grid[gy * LUMA_GRID_SIZE + gx] = count > 0 ? Math.round(sum / count) : 255;
+    }
+  }
+  return grid;
+}
+
+function bitmapToLumaGrid(bitmap: ImageBitmap): number[] | undefined {
+  try {
+    let ctx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D | null = null;
+    if (typeof OffscreenCanvas !== "undefined") {
+      const c = new OffscreenCanvas(LUMA_GRID_SIZE, LUMA_GRID_SIZE);
+      ctx = c.getContext("2d");
+    } else if (typeof document !== "undefined") {
+      const c = document.createElement("canvas");
+      c.width = LUMA_GRID_SIZE;
+      c.height = LUMA_GRID_SIZE;
+      ctx = c.getContext("2d");
+    }
+    if (!ctx) return undefined;
+    ctx.drawImage(bitmap, 0, 0, LUMA_GRID_SIZE, LUMA_GRID_SIZE);
+    const img = ctx.getImageData(0, 0, LUMA_GRID_SIZE, LUMA_GRID_SIZE);
+    const grid = new Array<number>(LUMA_GRID_SIZE * LUMA_GRID_SIZE);
+    for (let i = 0; i < grid.length; i++) {
+      const idx = i * 4;
+      grid[i] = Math.round(
+        0.299 * img.data[idx]! + 0.587 * img.data[idx + 1]! + 0.114 * img.data[idx + 2]!,
+      );
+    }
+    return grid;
+  } catch {
+    return undefined;
+  }
+}
+
+async function resolvePageImageObject(
+  page: {
+    objs: { has: (k: string) => boolean; get: (k: string, cb?: (v: unknown) => void) => unknown };
+    commonObjs: { has: (k: string) => boolean; get: (k: string, cb?: (v: unknown) => void) => unknown };
+  },
+  objId: string,
+): Promise<{ width: number; height: number; lumaGrid?: number[] } | null> {
+  const store = page.commonObjs.has(objId) ? page.commonObjs : page.objs;
+  const raw = await new Promise<unknown>((resolve) => {
+    const timer = setTimeout(() => resolve(null), 400);
+    try {
+      store.get(objId, (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      });
+    } catch {
+      clearTimeout(timer);
+      resolve(null);
+    }
+  });
+
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as {
+    width?: number;
+    height?: number;
+    data?: Uint8Array | Uint8ClampedArray;
+    bitmap?: ImageBitmap;
+  };
+  const width = obj.width ?? obj.bitmap?.width ?? 0;
+  const height = obj.height ?? obj.bitmap?.height ?? 0;
+  if (width <= 0 || height <= 0) return null;
+
+  let lumaGrid: number[] | undefined;
+  if (obj.data instanceof Uint8Array || obj.data instanceof Uint8ClampedArray) {
+    lumaGrid = downsampleToLumaGrid(obj.data, width, height);
+  } else if (obj.bitmap) {
+    lumaGrid = bitmapToLumaGrid(obj.bitmap);
+  }
+  return { width, height, lumaGrid };
+}
 
 type Matrix = [number, number, number, number, number, number];
 
@@ -149,9 +261,10 @@ export class PdfJsExtractor implements PdfExtractor {
           });
         }
 
-        // Extract vector line segments and image rects from operator list.
+        // Extract vector line segments and image rects + 16x16 luma grids from operator list.
         const segments: VectorSegment[] = [];
         const imageRects: Rect[] = [];
+        const images: ExtractedImageRegion[] = [];
         const opList = await page.getOperatorList();
         let ctm: Matrix = [1, 0, 0, 1, 0, 0];
         const stack: Matrix[] = [];
@@ -229,12 +342,45 @@ export class PdfJsExtractor implements PdfExtractor {
             const [x1, y1Pdf] = applyPoint(ctm, 1, 1);
             const ty0 = toTopLeftY(Math.max(y0Pdf, y1Pdf), pageHeight);
             const ty1 = toTopLeftY(Math.min(y0Pdf, y1Pdf), pageHeight);
-            imageRects.push({
+            const rect: Rect = {
               x0: Math.min(x0, x1),
               y0: ty0,
               x1: Math.max(x0, x1),
               y1: ty1,
-            });
+            };
+            imageRects.push(rect);
+
+            let pixelWidth = Math.round(rect.x1 - rect.x0);
+            let pixelHeight = Math.round(rect.y1 - rect.y0);
+            let lumaGrid: number[] | undefined;
+
+            const rectW = rect.x1 - rect.x0;
+            const rectH = rect.y1 - rect.y0;
+            const isFullPageScanOrTiny =
+              rectW < 20 ||
+              rectH < 14 ||
+              (rectW > pageWidth * 0.85 && rectH > pageHeight * 0.85);
+
+            if (!isFullPageScanOrTiny && fn === OPS.paintImageXObject && Array.isArray(args) && typeof args[0] === "string") {
+              const imgObj = await resolvePageImageObject(
+                page as unknown as Parameters<typeof resolvePageImageObject>[0],
+                args[0],
+              );
+              if (imgObj) {
+                pixelWidth = imgObj.width;
+                pixelHeight = imgObj.height;
+                lumaGrid = imgObj.lumaGrid;
+              }
+            } else if (!isFullPageScanOrTiny && fn === OPS.paintInlineImageXObject && Array.isArray(args) && args[0] && typeof args[0] === "object") {
+              const inline = args[0] as { width?: number; height?: number; data?: Uint8Array };
+              if (inline.width && inline.height && inline.data) {
+                pixelWidth = inline.width;
+                pixelHeight = inline.height;
+                lumaGrid = downsampleToLumaGrid(inline.data, inline.width, inline.height);
+              }
+            }
+
+            images.push({ rect, pixelWidth, pixelHeight, lumaGrid });
           }
         }
 
@@ -245,6 +391,7 @@ export class PdfJsExtractor implements PdfExtractor {
           runs,
           segments,
           imageRects,
+          images,
         });
       }
     } finally {

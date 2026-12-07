@@ -46,7 +46,7 @@ function categoryLabel(f: RedlineFinding): string {
     case "TABLE_CELL":
       return "TABLE CELL";
     case "VISUAL_REGION":
-      return "VISUAL";
+      return f.severity === "HIGH" ? "HIGH · VISUAL SSIM" : "VISUAL SSIM";
     default:
       return f.boxesA.length === 0 ? "INSERTED" : f.boxesB.length === 0 ? "REMOVED" : "TEXT EDIT";
   }

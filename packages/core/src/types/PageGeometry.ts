@@ -23,6 +23,14 @@ export interface VectorSegment {
   lineWidth: number;
 }
 
+export interface ExtractedImageRegion {
+  rect: Rect;
+  pixelWidth: number;
+  pixelHeight: number;
+  /** 16x16 downsampled grayscale luminance grid (256 values in 0..255) for canvas-free local SSIM. */
+  lumaGrid?: number[];
+}
+
 export interface PageGeometry {
   pageIndex: number; // 0-based
   width: number;     // PDF points (top-left origin)
@@ -30,6 +38,7 @@ export interface PageGeometry {
   runs: TextRun[];
   segments: VectorSegment[];
   imageRects: Rect[];
+  images: ExtractedImageRegion[];
 }
 
 export interface DocumentGeometry {

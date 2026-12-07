@@ -137,6 +137,8 @@ export function PdfCanvasPane({
 
   const pdfDocRef = useRef<Awaited<ReturnType<typeof pdfjsLib.getDocument>["promise"]> | null>(null);
   const otherDocRef = useRef<Awaited<ReturnType<typeof pdfjsLib.getDocument>["promise"]> | null>(null);
+  const renderedWindowRef = useRef<Set<number>>(new Set());
+  const pixelRedPagesRef = useRef<Set<number>>(new Set());
 
   // Load PDF document(s) cleanly on byte change.
   useEffect(() => {
@@ -195,6 +197,8 @@ export function PdfCanvasPane({
           metas.push({ pageNum: p, pdfWidth: vp.width, pdfHeight: vp.height });
         }
         if (!cancelled) {
+          renderedWindowRef.current.clear();
+          pixelRedPagesRef.current.clear();
           setPagesMeta(metas);
           setActivePage(1);
           setDocReadyTick((t) => t + 1);
@@ -212,20 +216,50 @@ export function PdfCanvasPane({
     };
   }, [pdfBytes, counterpartBytes]);
 
-  // Paint PDF pages onto DPR-scaled canvases + compute real Naive Pixel Diff overlays when viewMode === "pixel".
+  // Reset rendered canvas cache when zoom, mode, or document changes.
+  useEffect(() => {
+    renderedWindowRef.current.clear();
+    pixelRedPagesRef.current.clear();
+  }, [zoom, viewMode, docReadyTick]);
+
+  // Virtualised canvas painting (I2): renders ONLY visible pages +/- 2 buffer at DPR and releases
+  // off-screen canvas backing stores so 15p–200p contracts stay fast and low-memory.
   useEffect(() => {
     const doc = pdfDocRef.current;
     if (!doc || pagesMeta.length === 0) return;
 
     let cancelled = false;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const minPage = Math.max(1, activePage - 2);
+    const maxPage = Math.min(pagesMeta.length, activePage + 2);
 
-    async function renderAll() {
-      let redPages = 0;
+    // Release off-screen canvas bitmaps outside the active window.
+    for (const meta of pagesMeta) {
+      if (meta.pageNum < minPage || meta.pageNum > maxPage) {
+        if (renderedWindowRef.current.has(meta.pageNum)) {
+          const c = canvasRefs.current.get(meta.pageNum);
+          if (c) {
+            c.width = 0;
+            c.height = 0;
+          }
+          const o = pixelOverlayRefs.current.get(meta.pageNum);
+          if (o) {
+            o.width = 0;
+            o.height = 0;
+          }
+          renderedWindowRef.current.delete(meta.pageNum);
+        }
+      }
+    }
+
+    async function renderWindow() {
       const otherDoc = otherDocRef.current;
 
       for (const meta of pagesMeta) {
         if (cancelled) return;
+        if (meta.pageNum < minPage || meta.pageNum > maxPage) continue;
+        if (renderedWindowRef.current.has(meta.pageNum)) continue;
+
         const canvas = canvasRefs.current.get(meta.pageNum);
         if (!canvas) continue;
         const page = await doc!.getPage(meta.pageNum);
@@ -243,6 +277,7 @@ export function PdfCanvasPane({
         ctx.fillStyle = "#ffffff";
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         await page.render({ canvasContext: ctx, viewport: renderViewport }).promise;
+        renderedWindowRef.current.add(meta.pageNum);
 
         // Real Naive Pixel Diff mode (proves how pixel XOR breaks on reflowed pages).
         const overlay = pixelOverlayRefs.current.get(meta.pageNum);
@@ -258,7 +293,7 @@ export function PdfCanvasPane({
               if (meta.pageNum > otherDoc.numPages) {
                 oCtx.fillStyle = "rgba(220, 38, 38, 0.34)";
                 oCtx.fillRect(0, 0, overlay.width, overlay.height);
-                redPages++;
+                pixelRedPagesRef.current.add(meta.pageNum);
               } else {
                 const otherPage = await otherDoc.getPage(meta.pageNum);
                 const off = document.createElement("canvas");
@@ -292,7 +327,7 @@ export function PdfCanvasPane({
                     }
                   }
                   oCtx.putImageData(out, 0, 0);
-                  if (diffPixels > 120) redPages++;
+                  if (diffPixels > 120) pixelRedPagesRef.current.add(meta.pageNum);
                 }
               }
             }
@@ -302,17 +337,17 @@ export function PdfCanvasPane({
 
       if (!cancelled) {
         if (viewMode === "pixel" && onPixelStats) {
-          onPixelStats(redPages, pagesMeta.length);
+          onPixelStats(pixelRedPagesRef.current.size, pagesMeta.length);
         }
         onLayoutReady?.();
       }
     }
 
-    renderAll();
+    renderWindow();
     return () => {
       cancelled = true;
     };
-  }, [pagesMeta, zoom, viewMode, docReadyTick, onPixelStats, onLayoutReady]);
+  }, [pagesMeta, activePage, zoom, viewMode, docReadyTick, onPixelStats, onLayoutReady]);
 
   // Smooth jump-sync when a finding is clicked (aligns shifted pages directly beside each other!).
   useEffect(() => {
@@ -441,6 +476,10 @@ export function PdfCanvasPane({
               >
                 <div
                   className="sd-page-card"
+                  style={{
+                    width: `${Math.round(meta.pdfWidth * zoom)}px`,
+                    height: `${Math.round(meta.pdfHeight * zoom)}px`,
+                  }}
                   ref={(node) => {
                     if (node) pageCardRefs.current.set(meta.pageNum, node);
                     else pageCardRefs.current.delete(meta.pageNum);

@@ -112,7 +112,7 @@ function diffTokenArrays(a: WordToken[], b: WordToken[]): EditOp[] {
 }
 
 const UNIT_CONTEXT_RE =
-  /^(?:days?|months?|years?|hrs?|hours?|ms|s|v|mv|c|°c|db|mb|gb|%|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|20\d{2}|\+\/-|±)$/i;
+  /^(?:days?|months?|years?|hrs?|hours?|ms|s|v|mv|c|°c|db|mb|gb|bps|%|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|20\d{2}|\+\/-|±)$/i;
 
 const MODAL_CONTEXT_RE =
   /^(?:shall|must|may|should|not|be|required|to|elect|notify|disclose|verify|repayable|including|excluding|liable)$/i;

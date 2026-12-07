@@ -1,4 +1,5 @@
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from "pdf-lib";
+import { buildHardArchetypeById, HARD_ARCHETYPE_SPECS } from "./buildHardArchetypes.js";
 
 export interface SamplePairSpec {
   id: string;
@@ -99,6 +100,7 @@ export const DEMO_SAMPLE_SPECS: SamplePairSpec[] = [
       "shall be repayable → shall not be repayable",
     ],
   },
+  ...HARD_ARCHETYPE_SPECS,
   {
     id: "scanned-exhibit",
     title: "Scanned Compliance Certificate (Guard)",
@@ -1104,8 +1106,11 @@ export async function buildSamplePairById(id: string): Promise<BuiltSamplePair> 
       return { spec, pdfA: await buildOfferLetterVariant(false), pdfB: await buildOfferLetterVariant(true) };
     case "scanned-exhibit":
       return { spec, pdfA: await buildScannedExhibitVariant(0), pdfB: await buildScannedExhibitVariant(1) };
-    default:
+    default: {
+      const hard = await buildHardArchetypeById(id);
+      if (hard) return { spec, ...hard };
       throw new Error(`Unhandled sample pair id: ${id}`);
+    }
   }
 }
 

@@ -32,7 +32,9 @@ interface ComputedConnector {
 
 function connectorColor(f: RedlineFinding): string {
   if (f.severity === "HIGH") return "#d97706";
+  if (f.category === "VISUAL_REGION") return "#0284c7";
   if (f.category === "CLAUSE_MOVED") return "#4f46e5";
+  if (f.category === "CLAUSE_RENUMBERED") return "#64748b";
   if (f.boxesA.length === 0) return "#059669";
   if (f.boxesB.length === 0) return "#dc2626";
   return "#64748b";
