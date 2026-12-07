@@ -26,12 +26,16 @@ const SEVERITY_RANK: Record<FindingSeverity, number> = {
   LOW: 2,
 };
 
-function firstPageOf(f: Omit<RedlineFinding, "id">): number {
-  return f.boxesB[0]?.page ?? f.boxesA[0]?.page ?? 9999;
+function sortKeyPage(f: Omit<RedlineFinding, "id">): number {
+  return f.boxesB[0]?.page ?? f.anchorB?.page ?? f.boxesA[0]?.page ?? f.anchorA?.page ?? 9999;
 }
 
-function firstYOf(f: Omit<RedlineFinding, "id">): number {
-  return f.boxesB[0]?.rect[1] ?? f.boxesA[0]?.rect[1] ?? 0;
+function sortKeyY(f: Omit<RedlineFinding, "id">): number {
+  return f.boxesB[0]?.rect[1] ?? f.anchorB?.y ?? f.boxesA[0]?.rect[1] ?? f.anchorA?.y ?? 0;
+}
+
+function sortKeyX(f: Omit<RedlineFinding, "id">): number {
+  return f.boxesB[0]?.rect[0] ?? f.anchorB?.x0 ?? f.boxesA[0]?.rect[0] ?? f.anchorA?.x0 ?? 0;
 }
 
 function buildUnreadableReport(
@@ -55,6 +59,7 @@ function buildUnreadableReport(
       movedClauses: 0,
       ignoredPaginationNoiseItems: 0,
     },
+    syncAnchors: [],
     findings: [],
   };
 }
@@ -160,14 +165,17 @@ export async function comparePdfs(
 
   reportProgress?.("aligning_blocks", 0.78);
   const tableFindings = diffTables(tablesA.tables, tablesB.tables);
-  const paraFindings = diffParagraphBlocks(parasA, parasB);
+  const { findings: paraFindings, syncAnchors } = diffParagraphBlocks(parasA, parasB);
 
   reportProgress?.("diffing_tokens", 0.92);
+  // Canonical default order: strict Document Reading Order (page -> y -> x -> severity tie-break)
+  // so Page 1 insertions sit right where they occur instead of jumping below Page 3 findings.
   const combined = [...tableFindings, ...paraFindings].sort(
     (x, y) =>
-      SEVERITY_RANK[x.severity] - SEVERITY_RANK[y.severity] ||
-      firstPageOf(x) - firstPageOf(y) ||
-      firstYOf(x) - firstYOf(y),
+      sortKeyPage(x) - sortKeyPage(y) ||
+      Math.round(sortKeyY(x) / 6) - Math.round(sortKeyY(y) / 6) ||
+      sortKeyX(x) - sortKeyX(y) ||
+      SEVERITY_RANK[x.severity] - SEVERITY_RANK[y.severity],
   );
 
   const findings: RedlineFinding[] = combined.map((f, idx) => ({
@@ -208,6 +216,7 @@ export async function comparePdfs(
       ignoredPaginationNoiseItems:
         docA.ignoredPaginationNoiseItems + docB.ignoredPaginationNoiseItems,
     },
+    syncAnchors,
     findings,
   };
 }

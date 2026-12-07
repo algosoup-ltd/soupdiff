@@ -1,4 +1,4 @@
-import type { PageBox, RedlineFinding, TableBlock, TableRow } from "../types/index.js";
+import type { PageBox, RedlineFinding, SeamAnchor, TableBlock, TableRow } from "../types/index.js";
 import { classifyEdit } from "./SemanticEscalator.js";
 
 function rowToPageBox(row: TableRow): PageBox[] {
@@ -8,6 +8,24 @@ function rowToPageBox(row: TableRow): PageBox[] {
       rect: [row.rect.x0, row.rect.y0, row.rect.x1, row.rect.y1],
     },
   ];
+}
+
+function seamAfterRow(row: TableRow): SeamAnchor {
+  return {
+    page: row.pageIndex + 1,
+    x0: row.rect.x0,
+    x1: row.rect.x1,
+    y: row.rect.y1,
+  };
+}
+
+function seamBeforeRow(row: TableRow): SeamAnchor {
+  return {
+    page: row.pageIndex + 1,
+    x0: row.rect.x0,
+    x1: row.rect.x1,
+    y: row.rect.y0,
+  };
 }
 
 function formatRowSummary(row: TableRow): string {
@@ -78,9 +96,32 @@ export function diffTables(
     const mapB = new Map<string, TableRow>();
     for (const r of tB.rows) mapB.set(r.rowKey, r);
 
-    // 1. Inserted rows in B.
-    for (const rB of tB.rows) {
+    // 1. Inserted rows in B (with exact insertion seam anchor on Table A!).
+    for (let bi = 0; bi < tB.rows.length; bi++) {
+      const rB = tB.rows[bi]!;
       if (!mapA.has(rB.rowKey)) {
+        // Find nearest preceding matched row in B to locate exact seam on A; else nearest following row.
+        let anchorA: SeamAnchor | undefined;
+        for (let prev = bi - 1; prev >= 0; prev--) {
+          const prevA = mapA.get(tB.rows[prev]!.rowKey);
+          if (prevA) {
+            anchorA = seamAfterRow(prevA);
+            break;
+          }
+        }
+        if (!anchorA) {
+          for (let next = bi + 1; next < tB.rows.length; next++) {
+            const nextA = mapA.get(tB.rows[next]!.rowKey);
+            if (nextA) {
+              anchorA = seamBeforeRow(nextA);
+              break;
+            }
+          }
+        }
+        if (!anchorA && tA.rows[0]) {
+          anchorA = seamBeforeRow(tA.rows[0]);
+        }
+
         findings.push({
           category: "TABLE_ROW",
           severity: "MEDIUM",
@@ -89,14 +130,37 @@ export function diffTables(
           contextLabel: `${tableLabel} · Row ${rB.cells[0]?.text || rB.rowKey}`,
           boxesA: [],
           boxesB: rowToPageBox(rB),
+          anchorA,
         });
       }
     }
 
     // 2. Deleted rows from A + cell-by-cell diffs on matched rows.
-    for (const rA of tA.rows) {
+    for (let ai = 0; ai < tA.rows.length; ai++) {
+      const rA = tA.rows[ai]!;
       const rB = mapB.get(rA.rowKey);
       if (!rB) {
+        let anchorB: SeamAnchor | undefined;
+        for (let prev = ai - 1; prev >= 0; prev--) {
+          const prevB = mapB.get(tA.rows[prev]!.rowKey);
+          if (prevB) {
+            anchorB = seamAfterRow(prevB);
+            break;
+          }
+        }
+        if (!anchorB) {
+          for (let next = ai + 1; next < tA.rows.length; next++) {
+            const nextB = mapB.get(tA.rows[next]!.rowKey);
+            if (nextB) {
+              anchorB = seamBeforeRow(nextB);
+              break;
+            }
+          }
+        }
+        if (!anchorB && tB.rows[0]) {
+          anchorB = seamBeforeRow(tB.rows[0]);
+        }
+
         findings.push({
           category: "TABLE_ROW",
           severity: "MEDIUM",
@@ -105,6 +169,7 @@ export function diffTables(
           contextLabel: `${tableLabel} · Row ${rA.cells[0]?.text || rA.rowKey}`,
           boxesA: rowToPageBox(rA),
           boxesB: [],
+          anchorB,
         });
         continue;
       }

@@ -14,7 +14,7 @@
       "Bordered pricing table row + £14.20 → £14.80",
       "shall → shall not HIGH negation"
     ],
-    "bytesA": 11694,
+    "bytesA": 11692,
     "bytesB": 13246
   },
   {
@@ -31,8 +31,8 @@
       "$48.2M → $44.9M & 14.5% → 11.8% margin",
       "must disclose → may elect to disclose"
     ],
-    "bytesA": 6921,
-    "bytesB": 7183
+    "bytesA": 6922,
+    "bytesB": 7184
   },
   {
     "id": "rate-card",
@@ -48,7 +48,7 @@
       "99.95% → 99.90% SLA & date change",
       "Removed deprecated add-on row"
     ],
-    "bytesA": 6172,
+    "bytesA": 6173,
     "bytesB": 6394
   },
   {
@@ -65,8 +65,8 @@
       "Moved §4.2 → §5.1 (85 °C → 75 °C)",
       "must verify → should verify HIGH modal"
     ],
-    "bytesA": 5289,
-    "bytesB": 5286
+    "bytesA": 5290,
+    "bytesB": 5287
   },
   {
     "id": "offer-letter",
@@ -82,8 +82,8 @@
       "4 years → 3 years & 12 → 6 month cliff",
       "shall be repayable → shall not be repayable"
     ],
-    "bytesA": 2241,
-    "bytesB": 2243
+    "bytesA": 2243,
+    "bytesB": 2245
   },
   {
     "id": "scanned-exhibit",
@@ -98,7 +98,7 @@
       "Explicit SCANNED_LOW_TEXT_LAYER status",
       "Never lies '0 changes'"
     ],
-    "bytesA": 1455,
-    "bytesB": 1455
+    "bytesA": 1456,
+    "bytesB": 1457
   }
 ]

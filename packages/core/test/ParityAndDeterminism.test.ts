@@ -34,6 +34,21 @@ describe("Determinism, Identity Invariant & Coordinate Bounds", () => {
         expect(b.rect[2]).toBeGreaterThan(b.rect[0]);
         expect(b.rect[3]).toBeGreaterThan(b.rect[1]);
       }
+      if (f.boxesA.length === 0 && f.boxesB.length > 0) {
+        expect(f.anchorA, `insertion ${f.id} must carry seam anchorA`).toBeDefined();
+        expect(f.anchorA!.page).toBeGreaterThanOrEqual(1);
+        expect(f.anchorA!.page).toBeLessThanOrEqual(r1.summary.pagesA);
+      }
+      if (f.boxesB.length === 0 && f.boxesA.length > 0) {
+        expect(f.anchorB, `deletion ${f.id} must carry seam anchorB`).toBeDefined();
+        expect(f.anchorB!.page).toBeGreaterThanOrEqual(1);
+        expect(f.anchorB!.page).toBeLessThanOrEqual(r1.summary.pagesB);
+      }
     }
+
+    // Findings are ordered in Document Reading Order: Page 1 banner -> Page 1 Clause 1.4 insertion (row 2!).
+    expect(r1.findings[0]!.boxesB[0]?.page).toBe(1);
+    expect(r1.findings[1]!.title).toContain("1.4");
+    expect(r1.syncAnchors.length).toBeGreaterThanOrEqual(10);
   });
 });

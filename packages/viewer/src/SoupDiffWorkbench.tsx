@@ -1,6 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RedlineFinding } from "@algosoup/soupdiff";
 import { ComparisonBar } from "./ComparisonBar.js";
+import {
+  DiffConnectorsOverlay,
+  type PaneGeometryAccess,
+} from "./DiffConnectorsOverlay.js";
 import { FindingsSidebar } from "./FindingsSidebar.js";
 import { PdfCanvasPane, type ViewMode } from "./PdfCanvasPane.js";
 import { useDiffWorker } from "./useDiffWorker.js";
@@ -25,9 +29,45 @@ const STAGE_LABELS: Record<string, string> = {
   done: "Complete",
 };
 
+function panePdfPointToScrollY(
+  pane: PaneGeometryAccess,
+  pageNum: number,
+  yPt: number,
+): number | null {
+  const scrollEl = pane.getScrollContainer();
+  const cardEl = pane.getPageCard(pageNum);
+  const pdfSize = pane.getPagePdfSize(pageNum);
+  if (!scrollEl || !cardEl || !pdfSize || pdfSize.height <= 0) return null;
+  const cardRect = cardEl.getBoundingClientRect();
+  const scrollRect = scrollEl.getBoundingClientRect();
+  const scaleY = cardRect.height / pdfSize.height;
+  const pageTopInScroll = cardRect.top - scrollRect.top + scrollEl.scrollTop;
+  return pageTopInScroll + yPt * scaleY;
+}
+
+function interpolateMonotonic(
+  pairs: Array<[number, number]>,
+  x: number,
+): number {
+  if (pairs.length === 0) return x;
+  if (x <= pairs[0]![0]) return pairs[0]![1];
+  const last = pairs[pairs.length - 1]!;
+  if (x >= last[0]) return last[1];
+  for (let i = 1; i < pairs.length; i++) {
+    const [x0, y0] = pairs[i - 1]!;
+    const [x1, y1] = pairs[i]!;
+    if (x >= x0 && x <= x1) {
+      if (x1 <= x0) return y0;
+      const t = (x - x0) / (x1 - x0);
+      return y0 + t * (y1 - y0);
+    }
+  }
+  return last[1];
+}
+
 /**
  * Embeddable zero-upload dual-pane PDF redline workbench (`@algosoup/soupdiff-viewer`).
- * Runs 100% locally in browser and renders crisply in both Paper (light) and Ink (dark) modes.
+ * Features live Bezier diff connectors, insertion/deletion seam markers, and reflow-aware synced scrolling.
  */
 export function SoupDiffWorkbench({
   pdfA,
@@ -42,14 +82,55 @@ export function SoupDiffWorkbench({
   const diff = useDiffWorker(pdfA, pdfB, createWorker);
 
   const [viewMode, setViewMode] = useState<ViewMode>("reflow");
+  const [syncScroll, setSyncScroll] = useState<boolean>(true);
+  const [showConnectors, setShowConnectors] = useState<boolean>(true);
   const [zoom, setZoom] = useState<number>(0.92);
   const [selectedFindingId, setSelectedFindingId] = useState<string | null>(null);
   const [hoveredFindingId, setHoveredFindingId] = useState<string | null>(null);
   const [pixelStats, setPixelStats] = useState<{ redPages: number; totalPages: number } | null>(null);
+  const [redrawTick, setRedrawTick] = useState<number>(0);
+
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const paneARef = useRef<PaneGeometryAccess | null>(null);
+  const paneBRef = useRef<PaneGeometryAccess | null>(null);
+
+  // Re-entrancy guard preventing scroll feedback loops between Pane A and Pane B.
+  const scrollDriverRef = useRef<{ side: "A" | "B" | "jump"; until: number }>({
+    side: "jump",
+    until: 0,
+  });
 
   const jumpSeqRef = useRef(0);
   const [scrollTargetA, setScrollTargetA] = useState<{ page: number; yPt: number; seq: number } | null>(null);
   const [scrollTargetB, setScrollTargetB] = useState<{ page: number; yPt: number; seq: number } | null>(null);
+
+  const paneAAccess = useMemo<PaneGeometryAccess>(
+    () => ({
+      getScrollContainer: () => paneARef.current?.getScrollContainer() ?? null,
+      getPageCard: (p) => paneARef.current?.getPageCard(p) ?? null,
+      getPagePdfSize: (p) => paneARef.current?.getPagePdfSize(p) ?? null,
+    }),
+    [],
+  );
+
+  const paneBAccess = useMemo<PaneGeometryAccess>(
+    () => ({
+      getScrollContainer: () => paneBRef.current?.getScrollContainer() ?? null,
+      getPageCard: (p) => paneBRef.current?.getPageCard(p) ?? null,
+      getPagePdfSize: (p) => paneBRef.current?.getPagePdfSize(p) ?? null,
+    }),
+    [],
+  );
+
+  const bumpRedraw = useCallback(() => {
+    setRedrawTick((t) => t + 1);
+  }, []);
+
+  // Redraw connectors on window resize too.
+  useEffect(() => {
+    window.addEventListener("resize", bumpRedraw);
+    return () => window.removeEventListener("resize", bumpRedraw);
+  }, [bumpRedraw]);
 
   // Reset selection cleanly when a new pair loads.
   useEffect(() => {
@@ -58,18 +139,87 @@ export function SoupDiffWorkbench({
     setPixelStats(null);
     setScrollTargetA(null);
     setScrollTargetB(null);
-  }, [pdfA, pdfB]);
+    bumpRedraw();
+  }, [pdfA, pdfB, bumpRedraw]);
 
+  // Redraw connectors once diff report arrives or zoom/mode changes.
+  useEffect(() => {
+    bumpRedraw();
+  }, [diff.report, zoom, viewMode, showConnectors, bumpRedraw]);
+
+  // Reflow-aware continuous dual-pane scroll sync using core's matched syncAnchors.
+  const handlePaneScroll = useCallback(
+    (sourceSide: "A" | "B", sourceScrollTop: number) => {
+      bumpRedraw();
+      if (!syncScroll) return;
+
+      const now = performance.now();
+      const driver = scrollDriverRef.current;
+      // Ignore synthetic scroll events triggered by the opposite pane or programmatic click-jump.
+      if (driver.side !== sourceSide && now < driver.until) {
+        return;
+      }
+
+      const srcPane = sourceSide === "A" ? paneAAccess : paneBAccess;
+      const dstPane = sourceSide === "A" ? paneBAccess : paneAAccess;
+      const srcEl = srcPane.getScrollContainer();
+      const dstEl = dstPane.getScrollContainer();
+      if (!srcEl || !dstEl) return;
+
+      const srcMax = Math.max(1, srcEl.scrollHeight - srcEl.clientHeight);
+      const dstMax = Math.max(1, dstEl.scrollHeight - dstEl.clientHeight);
+
+      // Build live piecewise-linear anchor mapping from matched blocks (reflow-aware!).
+      const anchors = diff.report?.syncAnchors ?? [];
+      const viewportMidBias = srcEl.clientHeight * 0.28;
+      const pairs: Array<[number, number]> = [[0, 0]];
+
+      for (const a of anchors) {
+        const yA = panePdfPointToScrollY(paneAAccess, a.pageA, a.yA);
+        const yB = panePdfPointToScrollY(paneBAccess, a.pageB, a.yB);
+        if (yA === null || yB === null) continue;
+        const srcCoord = Math.max(0, Math.min(srcMax, (sourceSide === "A" ? yA : yB) - viewportMidBias));
+        const dstCoord = Math.max(0, Math.min(dstMax, (sourceSide === "A" ? yB : yA) - viewportMidBias));
+        const prev = pairs[pairs.length - 1]!;
+        if (srcCoord > prev[0] + 4 && dstCoord >= prev[1]) {
+          pairs.push([srcCoord, dstCoord]);
+        }
+      }
+      pairs.push([srcMax, dstMax]);
+
+      const targetDstScroll =
+        pairs.length > 2
+          ? interpolateMonotonic(pairs, sourceScrollTop)
+          : (sourceScrollTop / srcMax) * dstMax;
+
+      if (Math.abs(dstEl.scrollTop - targetDstScroll) > 1.5) {
+        scrollDriverRef.current = { side: sourceSide, until: now + 90 };
+        dstEl.scrollTop = targetDstScroll;
+      }
+    },
+    [syncScroll, diff.report, paneAAccess, paneBAccess, bumpRedraw],
+  );
+
+  // Clicking any finding (including pure insertions/deletions!) jump-syncs BOTH panes via boxes or seam anchors.
   const jumpToFinding = useCallback((finding: RedlineFinding) => {
     setSelectedFindingId(finding.id);
     const seq = ++jumpSeqRef.current;
+    // Pause passive scroll-sync briefly while smooth click-jump aligns shifted pages directly side by side.
+    scrollDriverRef.current = { side: "jump", until: performance.now() + 650 };
+
     const boxA = finding.boxesA[0];
     const boxB = finding.boxesB[0];
+
     if (boxA) {
       setScrollTargetA({ page: boxA.page, yPt: boxA.rect[1], seq });
+    } else if (finding.anchorA) {
+      setScrollTargetA({ page: finding.anchorA.page, yPt: finding.anchorA.y, seq });
     }
+
     if (boxB) {
       setScrollTargetB({ page: boxB.page, yPt: boxB.rect[1], seq });
+    } else if (finding.anchorB) {
+      setScrollTargetB({ page: finding.anchorB.page, yPt: finding.anchorB.y, seq });
     }
   }, []);
 
@@ -112,6 +262,10 @@ export function SoupDiffWorkbench({
         report={diff.report}
         viewMode={viewMode}
         onChangeViewMode={setViewMode}
+        syncScroll={syncScroll}
+        onToggleSyncScroll={() => setSyncScroll((s) => !s)}
+        showConnectors={showConnectors}
+        onToggleConnectors={() => setShowConnectors((c) => !c)}
         pixelStats={pixelStats}
         zoom={zoom}
         onZoomChange={setZoom}
@@ -120,37 +274,58 @@ export function SoupDiffWorkbench({
       />
 
       <div className="sd-workbench-grid">
-        <PdfCanvasPane
-          side="A"
-          label="v1"
-          fileName={fileNameA}
-          pdfBytes={pdfA}
-          counterpartBytes={pdfB}
-          report={diff.report}
-          viewMode={viewMode}
-          zoom={zoom}
-          selectedFindingId={selectedFindingId}
-          hoveredFindingId={hoveredFindingId}
-          onSelectFinding={handleSelectById}
-          onHoverFinding={setHoveredFindingId}
-          scrollTarget={scrollTargetA}
-        />
-        <PdfCanvasPane
-          side="B"
-          label="v2"
-          fileName={fileNameB}
-          pdfBytes={pdfB}
-          counterpartBytes={pdfA}
-          report={diff.report}
-          viewMode={viewMode}
-          zoom={zoom}
-          selectedFindingId={selectedFindingId}
-          hoveredFindingId={hoveredFindingId}
-          onSelectFinding={handleSelectById}
-          onHoverFinding={setHoveredFindingId}
-          scrollTarget={scrollTargetB}
-          onPixelStats={handlePixelStats}
-        />
+        {/* Shared dual-pane stage with live Bezier diff connectors overlaid across both PDFs */}
+        <div ref={stageRef} className="sd-dual-stage">
+          <PdfCanvasPane
+            side="A"
+            label="v1"
+            fileName={fileNameA}
+            pdfBytes={pdfA}
+            counterpartBytes={pdfB}
+            report={diff.report}
+            viewMode={viewMode}
+            zoom={zoom}
+            selectedFindingId={selectedFindingId}
+            hoveredFindingId={hoveredFindingId}
+            onSelectFinding={handleSelectById}
+            onHoverFinding={setHoveredFindingId}
+            scrollTarget={scrollTargetA}
+            geometryRef={paneARef}
+            onPaneScroll={handlePaneScroll}
+            onLayoutReady={bumpRedraw}
+          />
+          <PdfCanvasPane
+            side="B"
+            label="v2"
+            fileName={fileNameB}
+            pdfBytes={pdfB}
+            counterpartBytes={pdfA}
+            report={diff.report}
+            viewMode={viewMode}
+            zoom={zoom}
+            selectedFindingId={selectedFindingId}
+            hoveredFindingId={hoveredFindingId}
+            onSelectFinding={handleSelectById}
+            onHoverFinding={setHoveredFindingId}
+            scrollTarget={scrollTargetB}
+            onPixelStats={handlePixelStats}
+            geometryRef={paneBRef}
+            onPaneScroll={handlePaneScroll}
+            onLayoutReady={bumpRedraw}
+          />
+
+          <DiffConnectorsOverlay
+            stageRef={stageRef}
+            paneA={paneAAccess}
+            paneB={paneBAccess}
+            report={diff.report}
+            visible={showConnectors && viewMode === "reflow"}
+            selectedFindingId={selectedFindingId}
+            hoveredFindingId={hoveredFindingId}
+            redrawTick={redrawTick}
+          />
+        </div>
+
         <FindingsSidebar
           report={diff.report}
           isRunning={diff.status === "running"}

@@ -1,4 +1,4 @@
-import { Download, Minus, Plus, Upload } from "lucide-react";
+import { Download, GitCompareArrows, Link2, Minus, Plus, Upload } from "lucide-react";
 import type { PdfRedlineReport } from "@algosoup/soupdiff";
 import type { ViewMode } from "./PdfCanvasPane.js";
 
@@ -6,6 +6,10 @@ interface ComparisonBarProps {
   report: PdfRedlineReport | null;
   viewMode: ViewMode;
   onChangeViewMode: (mode: ViewMode) => void;
+  syncScroll: boolean;
+  onToggleSyncScroll: () => void;
+  showConnectors: boolean;
+  onToggleConnectors: () => void;
   pixelStats: { redPages: number; totalPages: number } | null;
   zoom: number;
   onZoomChange: (zoom: number) => void;
@@ -17,6 +21,10 @@ export function ComparisonBar({
   report,
   viewMode,
   onChangeViewMode,
+  syncScroll,
+  onToggleSyncScroll,
+  showConnectors,
+  onToggleConnectors,
   pixelStats,
   zoom,
   onZoomChange,
@@ -100,8 +108,32 @@ export function ComparisonBar({
         )}
       </div>
 
-      {/* Right: Upload local PDFs, Zoom, Export JSON */}
+      {/* Right: Sync Scroll, Connectors, Upload local PDFs, Zoom, Export JSON */}
       <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px" }}>
+        <button
+          type="button"
+          className={`sd-btn ${syncScroll ? "sd-btn-active" : ""}`}
+          style={{ padding: "4px 10px", fontSize: "12px" }}
+          onClick={onToggleSyncScroll}
+          title="Keep left and right panes locked to the same reflowed reading position while scrolling"
+        >
+          <Link2 size={13} />
+          Sync Scroll
+        </button>
+
+        {viewMode === "reflow" && (
+          <button
+            type="button"
+            className={`sd-btn ${showConnectors ? "sd-btn-active" : ""}`}
+            style={{ padding: "4px 10px", fontSize: "12px" }}
+            onClick={onToggleConnectors}
+            title="Draw live Bezier curves connecting each v1 change or insertion seam to its v2 counterpart"
+          >
+            <GitCompareArrows size={13} />
+            Links
+          </button>
+        )}
+
         <label className="sd-btn" style={{ padding: "4px 10px", fontSize: "12px" }}>
           <Upload size={13} />
           Replace v1

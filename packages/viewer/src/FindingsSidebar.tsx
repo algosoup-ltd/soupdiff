@@ -3,6 +3,13 @@ import { AlertTriangle, ArrowRight, CheckCircle2, ShieldAlert } from "lucide-rea
 import type { PdfRedlineReport, RedlineFinding } from "@algosoup/soupdiff";
 
 type FilterKind = "ALL" | "HIGH" | "TABLES" | "MOVED";
+type SortOrder = "DOCUMENT" | "RISK";
+
+const SEVERITY_WEIGHT: Record<RedlineFinding["severity"], number> = {
+  HIGH: 0,
+  MEDIUM: 1,
+  LOW: 2,
+};
 
 interface FindingsSidebarProps {
   report: PdfRedlineReport | null;
@@ -65,6 +72,7 @@ export function FindingsSidebar({
   footerSlot,
 }: FindingsSidebarProps) {
   const [filter, setFilter] = useState<FilterKind>("ALL");
+  const [sortOrder, setSortOrder] = useState<SortOrder>("DOCUMENT");
 
   const findings = report?.status === "OK" ? report.findings : [];
 
@@ -84,18 +92,25 @@ export function FindingsSidebar({
   );
 
   const visible = useMemo(() => {
-    if (filter === "HIGH") return findings.filter((f) => f.severity === "HIGH");
-    if (filter === "TABLES") {
-      return findings.filter(
-        (f) =>
-          f.category === "TABLE_ROW" ||
-          f.category === "TABLE_CELL" ||
-          /SCHEDULE|TABLE|MATRIX/i.test(f.contextLabel ?? ""),
-      );
+    const filtered =
+      filter === "HIGH"
+        ? findings.filter((f) => f.severity === "HIGH")
+        : filter === "TABLES"
+          ? findings.filter(
+              (f) =>
+                f.category === "TABLE_ROW" ||
+                f.category === "TABLE_CELL" ||
+                /SCHEDULE|TABLE|MATRIX/i.test(f.contextLabel ?? ""),
+            )
+          : filter === "MOVED"
+            ? findings.filter((f) => f.category === "CLAUSE_MOVED")
+            : findings;
+
+    if (sortOrder === "RISK") {
+      return [...filtered].sort((a, b) => SEVERITY_WEIGHT[a.severity] - SEVERITY_WEIGHT[b.severity]);
     }
-    if (filter === "MOVED") return findings.filter((f) => f.category === "CLAUSE_MOVED");
-    return findings;
-  }, [findings, filter]);
+    return filtered;
+  }, [findings, filter, sortOrder]);
 
   return (
     <aside
@@ -115,7 +130,7 @@ export function FindingsSidebar({
           gap: "8px",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
           <span
             className="sd-mono"
             style={{
@@ -128,11 +143,37 @@ export function FindingsSidebar({
           >
             Findings ({findings.length})
           </span>
-          {report?.status === "OK" && report.summary.ignoredPaginationNoiseItems > 0 && (
-            <span className="sd-mono" style={{ fontSize: "11px", color: "var(--sd-quiet)" }}>
-              {report.summary.ignoredPaginationNoiseItems} headers/footers ignored
-            </span>
-          )}
+          <div
+            role="group"
+            aria-label="Finding sort order"
+            style={{
+              display: "inline-flex",
+              padding: "1px",
+              borderRadius: "9999px",
+              border: "1px solid var(--sd-hairline-strong)",
+              background: "var(--sd-paper-mute)",
+              gap: "1px",
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => setSortOrder("DOCUMENT")}
+              className={`sd-btn ${sortOrder === "DOCUMENT" ? "sd-btn-active" : ""}`}
+              style={{ border: "none", fontSize: "10.5px", padding: "2px 8px" }}
+              title="Order findings top-to-bottom as they appear in the document"
+            >
+              Doc Order
+            </button>
+            <button
+              type="button"
+              onClick={() => setSortOrder("RISK")}
+              className={`sd-btn ${sortOrder === "RISK" ? "sd-btn-active" : ""}`}
+              style={{ border: "none", fontSize: "10.5px", padding: "2px 8px" }}
+              title="Sort HIGH-risk numeric & modal changes to the top"
+            >
+              Risk
+            </button>
+          </div>
         </div>
 
         {/* Filter Pills */}

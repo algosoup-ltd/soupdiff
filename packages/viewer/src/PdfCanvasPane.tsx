@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useImperativeHandle, useRef, useState } from "react";
 import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
 import type { PdfRedlineReport, RedlineFinding } from "@algosoup/soupdiff";
+import type { PaneGeometryAccess } from "./DiffConnectorsOverlay.js";
 
 let workerConfigured = false;
 function ensurePdfWorker(): void {
@@ -39,6 +40,9 @@ interface PdfCanvasPaneProps {
   onHoverFinding: (findingId: string | null) => void;
   scrollTarget: { page: number; yPt: number; seq: number } | null;
   onPixelStats?: (redPages: number, totalPages: number) => void;
+  geometryRef?: React.Ref<PaneGeometryAccess>;
+  onPaneScroll?: (side: "A" | "B", scrollTop: number) => void;
+  onLayoutReady?: () => void;
 }
 
 function findingStrokeFill(
@@ -100,9 +104,13 @@ export function PdfCanvasPane({
   onHoverFinding,
   scrollTarget,
   onPixelStats,
+  geometryRef,
+  onPaneScroll,
+  onLayoutReady,
 }: PdfCanvasPaneProps) {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const pageRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const pageCardRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const canvasRefs = useRef<Map<number, HTMLCanvasElement>>(new Map());
   const pixelOverlayRefs = useRef<Map<number, HTMLCanvasElement>>(new Map());
 
@@ -110,6 +118,22 @@ export function PdfCanvasPane({
   const [renderError, setRenderError] = useState<string | null>(null);
   const [activePage, setActivePage] = useState<number>(1);
   const [docReadyTick, setDocReadyTick] = useState(0);
+
+  const pagesMetaRef = useRef<RenderedPageMeta[]>([]);
+  pagesMetaRef.current = pagesMeta;
+
+  useImperativeHandle(
+    geometryRef,
+    () => ({
+      getScrollContainer: () => scrollContainerRef.current,
+      getPageCard: (pageNum: number) => pageCardRefs.current.get(pageNum) ?? null,
+      getPagePdfSize: (pageNum: number) => {
+        const meta = pagesMetaRef.current.find((m) => m.pageNum === pageNum);
+        return meta ? { width: meta.pdfWidth, height: meta.pdfHeight } : null;
+      },
+    }),
+    [],
+  );
 
   const pdfDocRef = useRef<Awaited<ReturnType<typeof pdfjsLib.getDocument>["promise"]> | null>(null);
   const otherDocRef = useRef<Awaited<ReturnType<typeof pdfjsLib.getDocument>["promise"]> | null>(null);
@@ -276,8 +300,11 @@ export function PdfCanvasPane({
         }
       }
 
-      if (!cancelled && viewMode === "pixel" && onPixelStats) {
-        onPixelStats(redPages, pagesMeta.length);
+      if (!cancelled) {
+        if (viewMode === "pixel" && onPixelStats) {
+          onPixelStats(redPages, pagesMeta.length);
+        }
+        onLayoutReady?.();
       }
     }
 
@@ -285,7 +312,7 @@ export function PdfCanvasPane({
     return () => {
       cancelled = true;
     };
-  }, [pagesMeta, zoom, viewMode, docReadyTick, onPixelStats]);
+  }, [pagesMeta, zoom, viewMode, docReadyTick, onPixelStats, onLayoutReady]);
 
   // Smooth jump-sync when a finding is clicked (aligns shifted pages directly beside each other!).
   useEffect(() => {
@@ -306,6 +333,7 @@ export function PdfCanvasPane({
   const handleScroll = () => {
     const container = scrollContainerRef.current;
     if (!container) return;
+    onPaneScroll?.(side, container.scrollTop);
     const cRect = container.getBoundingClientRect();
     const probeY = cRect.top + container.clientHeight * 0.35;
     for (const meta of pagesMeta) {
@@ -391,8 +419,16 @@ export function PdfCanvasPane({
               const list = side === "A" ? f.boxesA : f.boxesB;
               return list
                 .filter((b) => b.page === meta.pageNum)
-                .map((b, bi) => ({ finding: f, box: b, key: `${f.id}-${bi}` }));
+                .map((b, bi) => ({ finding: f, box: b, isFirstOnPage: bi === 0, key: `${f.id}-${bi}` }));
             });
+
+            const pageSeams = findings
+              .map((f) => {
+                const anchor = side === "A" ? f.anchorA : f.anchorB;
+                if (!anchor || anchor.page !== meta.pageNum) return null;
+                return { finding: f, anchor };
+              })
+              .filter((x): x is { finding: RedlineFinding; anchor: NonNullable<RedlineFinding["anchorA"]> } => x !== null);
 
             return (
               <div
@@ -403,7 +439,13 @@ export function PdfCanvasPane({
                 }}
                 style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "6px" }}
               >
-                <div className="sd-page-card">
+                <div
+                  className="sd-page-card"
+                  ref={(node) => {
+                    if (node) pageCardRefs.current.set(meta.pageNum, node);
+                    else pageCardRefs.current.delete(meta.pageNum);
+                  }}
+                >
                   <canvas
                     ref={(node) => {
                       if (node) canvasRefs.current.set(meta.pageNum, node);
@@ -426,8 +468,8 @@ export function PdfCanvasPane({
                     }}
                   />
 
-                  {/* Reflow-aware crisp SVG bounding polygons */}
-                  {viewMode === "reflow" && pageBoxes.length > 0 && (
+                  {/* Reflow-aware crisp SVG bounding polygons + insertion/deletion seam markers */}
+                  {viewMode === "reflow" && (pageBoxes.length > 0 || pageSeams.length > 0) && (
                     <svg
                       viewBox={`0 0 ${meta.pdfWidth} ${meta.pdfHeight}`}
                       style={{
@@ -438,7 +480,7 @@ export function PdfCanvasPane({
                         overflow: "visible",
                       }}
                     >
-                      {pageBoxes.map(({ finding, box, key }) => {
+                      {pageBoxes.map(({ finding, box, isFirstOnPage, key }) => {
                         const isSelected = selectedFindingId === finding.id;
                         const isHovered = hoveredFindingId === finding.id;
                         const style = findingStrokeFill(finding, side, isSelected, isHovered);
@@ -463,7 +505,7 @@ export function PdfCanvasPane({
                               stroke={style.stroke}
                               strokeWidth={style.strokeWidth}
                             />
-                            {isSelected && (
+                            {isSelected && isFirstOnPage && (
                               <g transform={`translate(${Math.max(2, x0)}, ${Math.max(12, y0 - 3)})`}>
                                 <rect x={-1} y={-11} width={34} height={12} rx={2} fill="#0f0f0f" />
                                 <text
@@ -478,6 +520,76 @@ export function PdfCanvasPane({
                                 </text>
                               </g>
                             )}
+                          </g>
+                        );
+                      })}
+
+                      {/* Counterpart seam markers showing exact point where insertions/deletions belong */}
+                      {pageSeams.map(({ finding, anchor }) => {
+                        const isSelected = selectedFindingId === finding.id;
+                        const isHovered = hoveredFindingId === finding.id;
+                        const isInsertionSeam = side === "A";
+                        const color = isInsertionSeam ? "#059669" : "#dc2626";
+                        const labelText = isInsertionSeam ? `+ ${finding.id} inserted` : `− ${finding.id} removed`;
+                        const tagWidth = labelText.length * 4.7 + 10;
+                        const tagX = isInsertionSeam
+                          ? Math.max(anchor.x0, anchor.x1 - tagWidth)
+                          : anchor.x0;
+                        return (
+                          <g
+                            key={`seam-${finding.id}`}
+                            style={{ cursor: "pointer" }}
+                            onClick={() => onSelectFinding(finding.id)}
+                            onMouseEnter={() => onHoverFinding(finding.id)}
+                            onMouseLeave={() => onHoverFinding(null)}
+                          >
+                            {/* Wide invisible hit target for effortless clicking */}
+                            <line
+                              x1={anchor.x0}
+                              y1={anchor.y}
+                              x2={anchor.x1}
+                              y2={anchor.y}
+                              stroke="transparent"
+                              strokeWidth={12}
+                            />
+                            <line
+                              x1={anchor.x0}
+                              y1={anchor.y}
+                              x2={anchor.x1}
+                              y2={anchor.y}
+                              stroke={color}
+                              strokeWidth={isSelected || isHovered ? 2.2 : 1.3}
+                              strokeDasharray="4 3"
+                              opacity={isSelected || isHovered ? 1 : 0.72}
+                            />
+                            <circle
+                              cx={isInsertionSeam ? anchor.x1 : anchor.x0}
+                              cy={anchor.y}
+                              r={isSelected || isHovered ? 3.5 : 2.5}
+                              fill={color}
+                            />
+                            <g transform={`translate(${tagX}, ${Math.max(12, anchor.y - 3)})`}>
+                              <rect
+                                x={0}
+                                y={-10}
+                                width={tagWidth}
+                                height={11.5}
+                                rx={2.5}
+                                fill={isSelected || isHovered ? color : "#ffffff"}
+                                stroke={color}
+                                strokeWidth={0.8}
+                              />
+                              <text
+                                x={5}
+                                y={-2}
+                                fill={isSelected || isHovered ? "#ffffff" : color}
+                                fontSize={7.2}
+                                fontFamily="IBM Plex Mono, monospace"
+                                fontWeight={600}
+                              >
+                                {labelText}
+                              </text>
+                            </g>
                           </g>
                         );
                       })}

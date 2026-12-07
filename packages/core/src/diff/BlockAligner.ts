@@ -1,6 +1,37 @@
-import type { ParagraphBlock, RedlineFinding } from "../types/index.js";
+import type {
+  ParagraphBlock,
+  RedlineFinding,
+  ScrollSyncAnchor,
+  SeamAnchor,
+} from "../types/index.js";
 import { classifyEdit } from "./SemanticEscalator.js";
 import { diffTokens, resolveSpansToPageBoxes } from "./TokenDiffer.js";
+
+export interface ParagraphDiffResult {
+  findings: Omit<RedlineFinding, "id">[];
+  syncAnchors: ScrollSyncAnchor[];
+}
+
+function seamAfterBlock(block: ParagraphBlock): SeamAnchor | undefined {
+  const boxes = resolveSpansToPageBoxes(block.spans);
+  const last = boxes[boxes.length - 1];
+  if (!last) return undefined;
+  // Span full block width for crisp visual insertion seam across the text column.
+  const samePageBoxes = boxes.filter((b) => b.page === last.page);
+  const x0 = Math.min(...samePageBoxes.map((b) => b.rect[0]));
+  const x1 = Math.max(...samePageBoxes.map((b) => b.rect[2]));
+  return { page: last.page, x0, x1, y: last.rect[3] + 4 };
+}
+
+function seamBeforeBlock(block: ParagraphBlock): SeamAnchor | undefined {
+  const boxes = resolveSpansToPageBoxes(block.spans);
+  const first = boxes[0];
+  if (!first) return undefined;
+  const samePageBoxes = boxes.filter((b) => b.page === first.page);
+  const x0 = Math.min(...samePageBoxes.map((b) => b.rect[0]));
+  const x1 = Math.max(...samePageBoxes.map((b) => b.rect[2]));
+  return { page: first.page, x0, x1, y: Math.max(0, first.rect[1] - 4) };
+}
 
 const LEADING_NUM_RE = /^\s*(?:§\s*)?\d+(?:\.\d+)*\.?\s+/;
 
@@ -62,7 +93,7 @@ interface BlockPair {
 export function diffParagraphBlocks(
   blocksA: ParagraphBlock[],
   blocksB: ParagraphBlock[],
-): Omit<RedlineFinding, "id">[] {
+): ParagraphDiffResult {
   const matchedA = new Set<number>();
   const matchedB = new Set<number>();
   const pairs: BlockPair[] = [];
@@ -215,9 +246,47 @@ export function diffParagraphBlocks(
     }
   }
 
-  // Pass 3: Unmatched insertions in B.
+  // Build monotonic scroll-sync anchors from matched, non-moved blocks.
+  const syncAnchors: ScrollSyncAnchor[] = [];
+  const pairByA = new Map<number, BlockPair>();
+  const pairByB = new Map<number, BlockPair>();
+  for (const p of orderedByA) {
+    pairByA.set(p.idxA, p);
+    pairByB.set(p.idxB, p);
+    if (movedSet.has(p)) continue;
+    const boxA = resolveSpansToPageBoxes(blocksA[p.idxA]!.spans)[0];
+    const boxB = resolveSpansToPageBoxes(blocksB[p.idxB]!.spans)[0];
+    if (boxA && boxB) {
+      syncAnchors.push({
+        pageA: boxA.page,
+        yA: boxA.rect[1],
+        pageB: boxB.page,
+        yB: boxB.rect[1],
+      });
+    }
+  }
+
+  // Pass 3: Unmatched insertions in B (anchored to exact seam on A!).
   blocksB.forEach((b, idxB) => {
     if (matchedB.has(idxB)) return;
+    let anchorA: SeamAnchor | undefined;
+    for (let prev = idxB - 1; prev >= 0; prev--) {
+      const mp = pairByB.get(prev);
+      if (mp && !movedSet.has(mp)) {
+        anchorA = seamAfterBlock(blocksA[mp.idxA]!);
+        break;
+      }
+    }
+    if (!anchorA) {
+      for (let next = idxB + 1; next < blocksB.length; next++) {
+        const mp = pairByB.get(next);
+        if (mp && !movedSet.has(mp)) {
+          anchorA = seamBeforeBlock(blocksA[mp.idxA]!);
+          break;
+        }
+      }
+    }
+
     const preview = b.text.replace(/\s+/g, " ").trim();
     findings.push({
       category: "TEXT_EDIT",
@@ -227,12 +296,31 @@ export function diffParagraphBlocks(
       contextLabel: b.headingPrefix ? `Clause ${b.headingPrefix} · p.${b.pageRange[0] + 1}` : `Inserted on p.${b.pageRange[0] + 1}`,
       boxesA: [],
       boxesB: resolveSpansToPageBoxes(b.spans),
+      anchorA,
     });
   });
 
-  // Pass 4: Unmatched deletions from A.
+  // Pass 4: Unmatched deletions from A (anchored to exact seam on B!).
   blocksA.forEach((a, idxA) => {
     if (matchedA.has(idxA)) return;
+    let anchorB: SeamAnchor | undefined;
+    for (let prev = idxA - 1; prev >= 0; prev--) {
+      const mp = pairByA.get(prev);
+      if (mp && !movedSet.has(mp)) {
+        anchorB = seamAfterBlock(blocksB[mp.idxB]!);
+        break;
+      }
+    }
+    if (!anchorB) {
+      for (let next = idxA + 1; next < blocksA.length; next++) {
+        const mp = pairByA.get(next);
+        if (mp && !movedSet.has(mp)) {
+          anchorB = seamBeforeBlock(blocksB[mp.idxB]!);
+          break;
+        }
+      }
+    }
+
     const preview = a.text.replace(/\s+/g, " ").trim();
     findings.push({
       category: "TEXT_EDIT",
@@ -242,8 +330,9 @@ export function diffParagraphBlocks(
       contextLabel: a.headingPrefix ? `Clause ${a.headingPrefix} · p.${a.pageRange[0] + 1}` : `Removed from p.${a.pageRange[0] + 1}`,
       boxesA: resolveSpansToPageBoxes(a.spans),
       boxesB: [],
+      anchorB,
     });
   });
 
-  return findings;
+  return { findings, syncAnchors };
 }

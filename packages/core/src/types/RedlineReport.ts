@@ -16,6 +16,24 @@ export interface PageBox {
   rect: [number, number, number, number];
 }
 
+export interface SeamAnchor {
+  /** 1-based page number on the counterpart document where the insertion/deletion belongs. */
+  page: number;
+  /** Horizontal seam [x0, x1] and vertical seam y in PDF points from top-left origin. */
+  x0: number;
+  x1: number;
+  y: number;
+}
+
+export interface ScrollSyncAnchor {
+  /** 1-based page & y-coordinate (PDF points) on Document A. */
+  pageA: number;
+  yA: number;
+  /** Corresponding 1-based page & y-coordinate (PDF points) on Document B. */
+  pageB: number;
+  yB: number;
+}
+
 export interface RedlineFinding {
   id: string;
   category: FindingCategory;
@@ -26,6 +44,10 @@ export interface RedlineFinding {
   contextLabel?: string;
   boxesA: PageBox[];
   boxesB: PageBox[];
+  /** For pure insertions (boxesA empty), exact seam on Document A where the new content was inserted. */
+  anchorA?: SeamAnchor;
+  /** For pure deletions (boxesB empty), exact seam on Document B where the removed content used to sit. */
+  anchorB?: SeamAnchor;
 }
 
 export type ReadabilityCode =
@@ -60,6 +82,8 @@ export interface PdfRedlineReport {
   status: "OK" | "UNREADABLE";
   readabilityIssues: ReadabilityIssue[];
   summary: PdfRedlineSummary;
+  /** Piecewise anchor pairs linking matched reading positions across v1 and v2 for reflow-aware scroll sync. */
+  syncAnchors: ScrollSyncAnchor[];
   findings: RedlineFinding[];
 }
 
