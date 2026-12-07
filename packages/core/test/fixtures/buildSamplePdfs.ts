@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from "pdf-lib";
 import { buildHardArchetypeById, HARD_ARCHETYPE_SPECS } from "./buildHardArchetypes.js";
 
@@ -103,17 +104,17 @@ export const DEMO_SAMPLE_SPECS: SamplePairSpec[] = [
   ...HARD_ARCHETYPE_SPECS,
   {
     id: "scanned-exhibit",
-    title: "Scanned Compliance Certificate (Guard)",
-    shortLabel: "Scanned Exhibit (V2 Guard)",
+    title: "Scanned Amendment Exhibit (V2 Guard + Local OCR)",
+    shortLabel: "Scanned Exhibit (V2 Guard + OCR)",
     genre: "Image-Only Scanned PDF",
     subtitle:
-      "Photocopied image-only PDF with zero embedded text layer — demonstrates soupdiff's honest V2 readability guard refusing to report a false '0 changes'.",
+      "Rasterised image-only contract with zero embedded text layer — trips the honest V2 guard immediately, then offers 1-click local browser WASM OCR (0 bytes uploaded) to surface GBP 50,000 → GBP 75,000, shall notify → shall not notify, and 14 → 30 days.",
     fileNameA: "scanned-exhibit-v1.pdf",
     fileNameB: "scanned-exhibit-v2.pdf",
     highlights: [
       "Zero text layer detected on Pages 1–2",
-      "Explicit SCANNED_LOW_TEXT_LAYER status",
-      "Never lies '0 changes'",
+      "Explicit SCANNED_LOW_TEXT_LAYER guard",
+      "1-click local Tesseract WASM OCR fallback",
     ],
   },
 ];
@@ -1067,24 +1068,31 @@ const TINY_GRAY_PNG = Uint8Array.from(
   ),
 );
 
+const SCANNED_V1_PNG = new Uint8Array(
+  readFileSync(new URL("./assets/scanned-exhibit-v1.png", import.meta.url)),
+);
+const SCANNED_V2_PNG = new Uint8Array(
+  readFileSync(new URL("./assets/scanned-exhibit-v2.png", import.meta.url)),
+);
+const SCANNED_P2_PNG = new Uint8Array(
+  readFileSync(new URL("./assets/scanned-exhibit-p2.png", import.meta.url)),
+);
+
 async function buildScannedExhibitVariant(shade: number): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
-  const png = await doc.embedPng(TINY_GRAY_PNG);
-  for (let i = 0; i < 2; i++) {
-    const page = doc.addPage([PAGE_W, PAGE_H]);
-    page.drawImage(png, { x: 40, y: 40, width: PAGE_W - 80, height: PAGE_H - 80 });
-    // Draw fake scanned document lines (pure vector strokes, zero text glyphs!)
-    for (let line = 0; line < 14; line++) {
-      const y = PAGE_H - 110 - line * 38;
-      page.drawRectangle({
-        x: 72,
-        y,
-        width: 320 + ((line * 37 + shade * 19) % 130),
-        height: 8,
-        color: rgb(0.22 + shade * 0.05, 0.22, 0.22),
-      });
-    }
-  }
+  // Pure rasterised scanned contract pages (zero embedded PDF text glyphs):
+  //  - Default fast pass triggers the honest V2 SCANNED_LOW_TEXT_LAYER guard on pages [1, 2].
+  //  - Clicking "Run Local OCR in Browser" reads GBP 50,000 -> GBP 75,000, shall notify -> shall not notify,
+  //    and 14 days -> 30 days on Page 1 while confirming 0 false positives on unchanged Page 2.
+  const page1Png = await doc.embedPng(shade === 0 ? SCANNED_V1_PNG : SCANNED_V2_PNG);
+  const page2Png = await doc.embedPng(SCANNED_P2_PNG);
+
+  const p1 = doc.addPage([PAGE_W, PAGE_H]);
+  p1.drawImage(page1Png, { x: 0, y: 0, width: PAGE_W, height: PAGE_H });
+
+  const p2 = doc.addPage([PAGE_W, PAGE_H]);
+  p2.drawImage(page2Png, { x: 0, y: 0, width: PAGE_W, height: PAGE_H });
+
   return doc.save();
 }
 

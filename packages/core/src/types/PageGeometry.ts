@@ -43,5 +43,5 @@ export interface PageGeometry {
 
 export interface DocumentGeometry {
   pages: PageGeometry[];
-  extractor: "pdfjs" | "pdfium";
+  extractor: "pdfjs" | "pdfium" | "tesseract-ocr";
 }

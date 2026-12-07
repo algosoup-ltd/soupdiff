@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { exportRedlinePdf, type RedlineFinding } from "@algosoup/soupdiff";
+import { exportRedlinePdf, type PdfRedlineReport, type RedlineFinding } from "@algosoup/soupdiff";
 import { ComparisonBar } from "./ComparisonBar.js";
 import {
   DiffConnectorsOverlay,
@@ -7,6 +7,7 @@ import {
 } from "./DiffConnectorsOverlay.js";
 import { FindingsSidebar } from "./FindingsSidebar.js";
 import { PdfCanvasPane, type LayoutMode, type ViewMode } from "./PdfCanvasPane.js";
+import { runLocalBrowserOcr } from "./runLocalBrowserOcr.js";
 import { useDiffWorker } from "./useDiffWorker.js";
 
 export interface SoupDiffWorkbenchProps {
@@ -16,6 +17,8 @@ export interface SoupDiffWorkbenchProps {
   fileNameB: string;
   theme?: "paper" | "ink";
   createWorker?: () => Worker;
+  /** Optional local base URL serving Tesseract worker/WASM/traineddata for 100% offline browser OCR. */
+  ocrAssetBaseUrl?: string;
   onReplaceFile?: (side: "A" | "B", file: File) => void;
   sidebarFooterSlot?: React.ReactNode;
 }
@@ -76,10 +79,19 @@ export function SoupDiffWorkbench({
   fileNameB,
   theme = "paper",
   createWorker,
+  ocrAssetBaseUrl,
   onReplaceFile,
   sidebarFooterSlot,
 }: SoupDiffWorkbenchProps) {
   const diff = useDiffWorker(pdfA, pdfB, createWorker);
+  const [ocrReport, setOcrReport] = useState<PdfRedlineReport | null>(null);
+  const [ocrRunning, setOcrRunning] = useState<boolean>(false);
+  const [ocrStageLabel, setOcrStageLabel] = useState<string>("");
+  const [ocrProgress, setOcrProgress] = useState<number>(0);
+  const [ocrError, setOcrError] = useState<string | null>(null);
+  const ocrRunIdRef = useRef(0);
+
+  const effectiveReport = ocrReport ?? diff.report;
 
   const [viewMode, setViewMode] = useState<ViewMode>("reflow");
   const [layoutMode, setLayoutMode] = useState<LayoutMode>(() =>
@@ -162,8 +174,14 @@ export function SoupDiffWorkbench({
     }
   }, []);
 
-  // Reset selection cleanly when a new pair loads.
+  // Reset selection and any prior local OCR override cleanly when a new pair loads.
   useEffect(() => {
+    ocrRunIdRef.current++;
+    setOcrReport(null);
+    setOcrRunning(false);
+    setOcrStageLabel("");
+    setOcrProgress(0);
+    setOcrError(null);
     setSelectedFindingId(null);
     setHoveredFindingId(null);
     setPixelStats(null);
@@ -172,10 +190,36 @@ export function SoupDiffWorkbench({
     bumpRedraw();
   }, [pdfA, pdfB, bumpRedraw]);
 
-  // Redraw connectors once diff report arrives or zoom/mode changes.
+  // Redraw connectors once diff or OCR report arrives or zoom/mode changes.
   useEffect(() => {
     bumpRedraw();
-  }, [diff.report, zoom, viewMode, showConnectors, bumpRedraw]);
+  }, [effectiveReport, zoom, viewMode, showConnectors, bumpRedraw]);
+
+  const handleRunLocalOcr = useCallback(async () => {
+    if (!pdfA || !pdfB || ocrRunning) return;
+    const runId = ++ocrRunIdRef.current;
+    setOcrRunning(true);
+    setOcrError(null);
+    setOcrProgress(0.05);
+    setOcrStageLabel("Starting local WASM OCR…");
+    try {
+      const report = await runLocalBrowserOcr(pdfA, pdfB, {
+        assetBaseUrl: ocrAssetBaseUrl,
+        onProgress: (label, pct) => {
+          if (ocrRunIdRef.current !== runId) return;
+          setOcrStageLabel(label);
+          setOcrProgress(pct);
+        },
+      });
+      if (ocrRunIdRef.current !== runId) return;
+      setOcrReport(report);
+      setOcrRunning(false);
+    } catch (err) {
+      if (ocrRunIdRef.current !== runId) return;
+      setOcrRunning(false);
+      setOcrError(err instanceof Error ? err.message : String(err));
+    }
+  }, [pdfA, pdfB, ocrRunning, ocrAssetBaseUrl]);
 
   // Reflow-aware continuous dual-pane scroll sync using core's matched syncAnchors.
   const handlePaneScroll = useCallback(
@@ -200,7 +244,7 @@ export function SoupDiffWorkbench({
       const dstMax = Math.max(1, dstEl.scrollHeight - dstEl.clientHeight);
 
       // Build live piecewise-linear anchor mapping from matched blocks (reflow-aware!).
-      const anchors = diff.report?.syncAnchors ?? [];
+      const anchors = effectiveReport?.syncAnchors ?? [];
       const viewportMidBias = srcEl.clientHeight * 0.28;
       const pairs: Array<[number, number]> = [[0, 0]];
 
@@ -227,7 +271,7 @@ export function SoupDiffWorkbench({
         dstEl.scrollTop = targetDstScroll;
       }
     },
-    [syncScroll, diff.report, paneAAccess, paneBAccess, bumpRedraw],
+    [syncScroll, effectiveReport, paneAAccess, paneBAccess, bumpRedraw],
   );
 
   // Clicking any finding (including pure insertions/deletions!) jump-syncs BOTH panes via boxes or seam anchors.
@@ -255,28 +299,28 @@ export function SoupDiffWorkbench({
 
   const handleSelectById = useCallback(
     (id: string) => {
-      const f = diff.report?.findings.find((item) => item.id === id);
+      const f = effectiveReport?.findings.find((item) => item.id === id);
       if (f) jumpToFinding(f);
     },
-    [diff.report, jumpToFinding],
+    [effectiveReport, jumpToFinding],
   );
 
   const handleExportJson = useCallback(() => {
-    if (!diff.report) return;
-    const blob = new Blob([JSON.stringify(diff.report, null, 2)], { type: "application/json" });
+    if (!effectiveReport) return;
+    const blob = new Blob([JSON.stringify(effectiveReport, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
     a.download = `soupdiff-${fileNameA.replace(/\.pdf$/i, "")}-vs-${fileNameB.replace(/\.pdf$/i, "")}.json`;
     a.click();
     URL.revokeObjectURL(url);
-  }, [diff.report, fileNameA, fileNameB]);
+  }, [effectiveReport, fileNameA, fileNameB]);
 
   const handleExportRedlinePdf = useCallback(async () => {
-    if (!diff.report || diff.report.status !== "OK" || !pdfB) return;
+    if (!effectiveReport || effectiveReport.status !== "OK" || !pdfB) return;
     setIsExportingPdf(true);
     try {
-      const redlineBytes = await exportRedlinePdf(pdfB, diff.report, {
+      const redlineBytes = await exportRedlinePdf(pdfB, effectiveReport, {
         includeCoverSheet: true,
         fileNameA,
         fileNameB,
@@ -293,7 +337,7 @@ export function SoupDiffWorkbench({
     } finally {
       setIsExportingPdf(false);
     }
-  }, [diff.report, pdfB, fileNameA, fileNameB]);
+  }, [effectiveReport, pdfB, fileNameA, fileNameB]);
 
   const handlePixelStats = useCallback((redPages: number, totalPages: number) => {
     setPixelStats({ redPages, totalPages });
@@ -312,7 +356,7 @@ export function SoupDiffWorkbench({
       }}
     >
       <ComparisonBar
-        report={diff.report}
+        report={effectiveReport}
         viewMode={viewMode}
         onChangeViewMode={handleChangeViewMode}
         layoutMode={layoutMode}
@@ -344,7 +388,7 @@ export function SoupDiffWorkbench({
               fileName={fileNameA}
               pdfBytes={pdfA}
               counterpartBytes={pdfB}
-              report={diff.report}
+              report={effectiveReport}
               viewMode={viewMode}
               zoom={zoom}
               selectedFindingId={selectedFindingId}
@@ -367,7 +411,7 @@ export function SoupDiffWorkbench({
             }
             pdfBytes={pdfB}
             counterpartBytes={pdfA}
-            report={diff.report}
+            report={effectiveReport}
             viewMode={viewMode}
             unifiedMode={layoutMode === "unified" && viewMode === "reflow"}
             zoom={zoom}
@@ -386,7 +430,7 @@ export function SoupDiffWorkbench({
             stageRef={stageRef}
             paneA={paneAAccess}
             paneB={paneBAccess}
-            report={diff.report}
+            report={effectiveReport}
             visible={showConnectors && viewMode === "reflow" && layoutMode === "side-by-side"}
             selectedFindingId={selectedFindingId}
             hoveredFindingId={hoveredFindingId}
@@ -395,14 +439,16 @@ export function SoupDiffWorkbench({
         </div>
 
         <FindingsSidebar
-          report={diff.report}
-          isRunning={diff.status === "running"}
-          stageLabel={STAGE_LABELS[diff.stage] ?? diff.stage}
-          progress={diff.progress}
+          report={effectiveReport}
+          isRunning={diff.status === "running" || ocrRunning}
+          stageLabel={ocrRunning ? ocrStageLabel : (STAGE_LABELS[diff.stage] ?? diff.stage)}
+          progress={ocrRunning ? ocrProgress : diff.progress}
           selectedFindingId={selectedFindingId}
           hoveredFindingId={hoveredFindingId}
           onSelectFinding={jumpToFinding}
           onHoverFinding={setHoveredFindingId}
+          onRunLocalOcr={handleRunLocalOcr}
+          ocrError={ocrError}
           footerSlot={sidebarFooterSlot}
         />
       </div>

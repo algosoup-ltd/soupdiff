@@ -8,5 +8,6 @@ coverage/
 README.local.md
 benchmarks/whitepaper/corpus/
 benchmarks/whitepaper/results/
+apps/labs-demo/public/ocr/
 __pycache__/
 *.pyc

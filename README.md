@@ -2,7 +2,7 @@
 
 **Zero-upload, reflow-aware PDF & contract redline engine** built by [Algosoup](https://www.algosoup.ai) under **Apache-2.0**.
 
-Pixel-based PDF differs (`diff-pdf`) paint all downstream pages solid red when two lines inserted on Page 1 shift text downward. Flat text extractors (`pdftotext` + `git diff`) scramble multi-column filings, drown reviewers in repeating `Page X of Y` footers, and break tables across page breaks. `soupdiff` reconstructs continuous logical reading order, 2D tables, moved clauses, and embedded graphics while preserving exact character-to-PDF coordinates — running **100% locally in Browser, Node.js, CLI, and MCP (`0 bytes uploaded`)**.
+Pixel-based PDF differs (`diff-pdf`) paint all downstream pages solid red when two lines inserted on Page 1 shift text downward. Flat text extractors (`pdftotext` + `git diff`) scramble multi-column filings, drown reviewers in repeating `Page X of Y` footers, and break tables across page breaks. `soupdiff` reconstructs continuous logical reading order, 2D tables, moved clauses, and embedded graphics while preserving exact character-to-PDF coordinates — running **100% locally in Browser, Node.js, CLI, and MCP (`0 bytes uploaded`)**, with an optional **1-click local browser WASM OCR fallback** for scanned image-only PDFs.
 
 ---
 
@@ -20,6 +20,20 @@ Evaluated locally across **24 archetypes**, **321 ground-truth mutations (`250` 
 | `jamesmontemagno/pdf-diff` (93★ · MIT) | 2.3% | 49.2% | 4.4% | 21.08× | 0 / 250 | 1 / 23 | FAIL (0) | 1,038 ms (`1.2×`) | 505 ms | **Yes** |
 | `vslavik/diff-pdf` (4.4k★ · GPL-2.0)* | 27.8%* | 100.0%* | 43.5%* | N/A | N/A | 19 / 23* | **PASS** | 39,043 ms (`44.8×`) | 21,031 ms | No |
 
+### Real Public Third-Party PDF Torture Suite (4 Iconic Wild Producers · 177 Pages · 27 Edits)
+
+Evaluated head-to-head on four untouched public third-party PDFs from completely different legacy and modern producers (**IETF HTTP/3 RFC 9114** `57p` `xml2rfc/cairo`, **Bitcoin Whitepaper** `9p` `OpenOffice 2.4`, **US IRS Form W-9** `6p` `Adobe Designer 6.5`, and **arXiv `"Attention Is All You Need"`** `15p` `pdfTeX/LaTeX`):
+
+| Engine | IETF RFC 9114 (57p) | Bitcoin (9p) | IRS W-9 (6p) | arXiv LaTeX (15p) | Overall F1 | TP / FP / FN | HIGH Triaged | Ident FPs | Total Time |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`soupdiff` (Ours · Apache-2.0)** | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **27 / 0 / 0** | **22 / 22** | **0** | **1,556 ms** |
+| `JoshData/pdf-diff` (Py/Poppler) | 66.7% | 100.0% | 85.7% | 100.0% | **86.2%** | 25 / 6 / 2 | 0 / 22 | 0 | 1,488 ms |
+| `kdyy88/diff` (Py/PyMuPDF) | 57.1% | 76.9% | 92.3% | 93.3% | **77.4%** | 24 / 11 / 3 | 0 / 22 | 0 | 17,955 ms |
+| `vslavik/diff-pdf` (C++/Cairo)* | 24.6%* | 75.0%* | 66.7%* | 54.5%* | **40.4%*** | 22p / 63p / 2p | N/A | **4p** | 14,056 ms |
+| `ssibb/PDF-Diff-Viewer` (Py) | 41.7% | 62.5% | 0.0% | 35.3% | **34.7%** | 13 / 35 / 14 | 0 / 22 | 0 | 1,206 ms |
+| `mli55/pdfdelta` (Py/PyMuPDF) | 31.3% | 38.1% | 0.0% | 7.4% | **19.0%** | 10 / 68 / 17 | 0 / 22 | 0 | 1,365 ms |
+| `jamesmontemagno/pdf-diff` (TS) | 0.2% | 1.6% | 0.0% | 0.2% | **0.3%** | 10 / 5,875 / 17 | 0 / 22 | 0 | 1,901 ms |
+
 *\*`vslavik/diff-pdf` emits visual raster diff PDFs only (zero structured findings) and is scored at Page Level (`flaggedPages` vs exact mutated `v2` pages; paints `100/100` pages red on a Page-1 insertion).*
 
 ---
@@ -30,7 +44,7 @@ Evaluated locally across **24 archetypes**, **321 ground-truth mutations (`250` 
 flowchart LR
     PDF["v1.pdf + v2.pdf (Local Bytes)"] --> EX["1. PdfJsExtractor (Parallel 6-page batch + Ligatures + 16×16 Luma)"]
     EX --> G[("PageGeometry")]
-    G --> RG["ReadabilityGuard (V2)"]
+    G --> RG["ReadabilityGuard (V2) → Optional Lazy Local WASM OCR"]
     G --> MB["2. MarginBandFilter (R2) + N-Column Segmenter (R3)"]
     MB --> TD["3. Bordered + Borderless TableDetector + TableStitcher (T1/T2)"]
     TD --> PS["ParagraphStitcher (R1/R3 de-hyphenation)"]
@@ -46,8 +60,8 @@ flowchart LR
 soupdiff/
 ├─ packages/core/       @algosoup/soupdiff        Pure TS reflow, table, clause, semantic & SSIM diff engine
 ├─ packages/cli/        @algosoup/soupdiff-cli    Terminal CLI (`soupdiff`) + stdio MCP server (`--mcp`)
-├─ packages/viewer/     @algosoup/soupdiff-viewer Embeddable React Unified & 2-Up redline workbench
-├─ apps/labs-demo/      Self-contained labs.algosoup.ai/soupdiff preview (11 real binary PDF pairs)
+├─ packages/viewer/     @algosoup/soupdiff-viewer Embeddable React Unified & 2-Up workbench + lazy browser WASM OCR
+├─ apps/labs-demo/      Self-contained labs.algosoup.ai/soupdiff preview (11 real binary PDF pairs + offline /ocr/)
 └─ benchmarks/          Reproducible demo (`benchmarks/demo/`) & 7-engine whitepaper (`benchmarks/whitepaper/`) suites
 ```
 
@@ -55,7 +69,7 @@ soupdiff/
 
 ```bash
 pnpm install
-just verify            # regenerates 11 PDF demo pairs, builds, typechecks, runs all 25 tests
+just verify            # regenerates 11 PDF demo pairs, builds, typechecks, runs all 30 tests
 just eval              # runs 11-pair ground-truth Precision / Recall / F1 evaluation (100.0% F1)
 just bench-whitepaper  # generates & scores 24-archetype, 321-edit, 4-producer whitepaper corpus
 just dev               # launches local preview at http://127.0.0.1:4173
@@ -101,17 +115,17 @@ const redlineBytes = await exportRedlinePdf(pdfB, report, { includeCoverSheet: t
 ## Core Behaviour Contract (`v1.0`)
 
 - **`R1` Reflow immunity:** Inserting or deleting clauses across pages produces zero false positives on shifted pages.
-- **`R2` Margin suppression:** Repeating headers, footers (`Page X of Y`), and revision bands are suppressed on multi-page PDFs while 1-page documents and top-band body clauses remain untouched.
+- **`R2` Margin suppression:** Repeating headers, footers (`Page X of Y`), revision bands, and standalone bottom page numbers (`88%–92.5%` OpenOffice/LaTeX band) are suppressed on multi-page PDFs while 1-page documents and top-band body clauses remain untouched.
 - **`R3` Multi-column (2-col & 3-col) & hyphenation:** Joint-anchored gutter segmentation orders columns left-to-right and stitches hyphenated line breaks (`indemni-\nfication`) without spurious edits.
 - **`R4` Moved clauses & renumbering cascades:** Inverted-shingle bipartite matching links moved clauses (`Clause 6.2 → 7.1`) and collapses consecutive clause renumberings (`2.2–2.24 → 2.4–2.26`) into a single `LOW` group while surfacing buried edits.
-- **`T1 / T2` Bordered, borderless & split multi-page tables:** Detects both vector-bordered (with physical vertical-bridge separation) and whitespace-aligned borderless tables, stitches multi-page tables suppressing repeated headers, and aligns rows by semantic key.
+- **`T1 / T2` Bordered, borderless & split multi-page tables:** Detects both vector-bordered (with physical vertical-bridge separation) and whitespace-aligned borderless tables, handles duplicate row keys and duplicate column headers, stitches multi-page tables suppressing repeated headers, and aligns rows by semantic key.
 - **`T3` Semantic escalation:** Numeric, currency (`£`/`$`/`€`/`¥`), bps/pp/leverage (`3.50x`), date triples (`01 Jun 2027 → 01 Sep 2027`), unit tolerances, and modal/negation flips (`shall → shall not`, `must → may`) deterministically escalate to `HIGH`.
-- **`V1 / V2` Visual region SSIM & honest failure:** Embedded figures, bar charts, and wet-ink signatures are compared via local 16×16 tile SSIM (leaving unchanged corporate seals silent); image-only scanned PDFs (`SCANNED_LOW_TEXT_LAYER`), encrypted PDFs (`ENCRYPTED_UNREADABLE`), and corrupt bytes (`CORRUPT_PDF`) fail loudly instead of emitting `"0 changes"`.
+- **`V1 / V2` Visual region SSIM, honest failure & lazy local WASM OCR:** Embedded figures, bar charts, and wet-ink signatures are compared via local 16×16 tile SSIM (leaving unchanged corporate seals silent); image-only scanned PDFs (`SCANNED_LOW_TEXT_LAYER`), encrypted PDFs (`ENCRYPTED_UNREADABLE`), and corrupt bytes (`CORRUPT_PDF`) fail loudly instead of emitting `"0 changes"`. In the React workbench, scanned PDFs offer a 1-click **"Run Local OCR in Browser (0 bytes uploaded)"** fallback that lazily loads `tesseract.js` WASM (`0` WASM bytes in the digital PDF bundle; supports self-hosted `ocrAssetBaseUrl` for 100% air-gapped operation) and feeds OCR word geometry straight into `compareDocumentGeometries()`.
 - **`I1 / I2 / I3` Zero-egress viewer, Unified + 2-Up modes & cross-surface parity:** Browser workbench runs `0-byte` upload with virtualised `activePage ± 2` canvas rendering, reflow-aware synced scrolling, Bezier connectors, and auto-engaging **Unified Single-PDF Redline Mode** on tighter viewports (`< 1280px`). Library, CLI, MCP, and viewer share identical `PdfRedlineReport` output.
 
 ## Ubiquitous Glossary
 
-- **PageGeometry:** Checkpoint 1 — top-left-origin PDF points (`TextRun`, `VectorSegment`, `ExtractedImageRegion` + 16×16 luma grid) emitted by any `PdfExtractor`.
+- **PageGeometry:** Checkpoint 1 — top-left-origin PDF points (`TextRun`, `VectorSegment`, `ExtractedImageRegion` + 16×16 luma grid) emitted by `PdfJsExtractor` or local browser WASM OCR.
 - **LogicalDocument:** Checkpoint 2 — margin-filtered, column-ordered, stitched `ParagraphBlock` and `TableBlock` graph carrying exact character-to-PDF-rect `TextSpanRef` maps.
 - **PdfRedlineReport:** Final deterministic redline contract shared verbatim across library, CLI, MCP, Redline PDF exporter, and browser viewer.
 

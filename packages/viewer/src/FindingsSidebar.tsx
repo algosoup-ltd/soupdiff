@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { AlertTriangle, ArrowRight, CheckCircle2, ShieldAlert } from "lucide-react";
+import { AlertTriangle, ArrowRight, CheckCircle2, ScanText, ShieldAlert } from "lucide-react";
 import type { PdfRedlineReport, RedlineFinding } from "@algosoup/soupdiff";
 
 type FilterKind = "ALL" | "HIGH" | "TABLES" | "MOVED";
@@ -20,6 +20,8 @@ interface FindingsSidebarProps {
   hoveredFindingId: string | null;
   onSelectFinding: (finding: RedlineFinding) => void;
   onHoverFinding: (findingId: string | null) => void;
+  onRunLocalOcr?: () => void;
+  ocrError?: string | null;
   footerSlot?: React.ReactNode;
 }
 
@@ -71,6 +73,8 @@ export function FindingsSidebar({
   hoveredFindingId,
   onSelectFinding,
   onHoverFinding,
+  onRunLocalOcr,
+  ocrError,
   footerSlot,
 }: FindingsSidebarProps) {
   const [filter, setFilter] = useState<FilterKind>("ALL");
@@ -133,18 +137,30 @@ export function FindingsSidebar({
         }}
       >
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
-          <span
-            className="sd-mono"
-            style={{
-              fontSize: "11.5px",
-              fontWeight: 600,
-              letterSpacing: "0.06em",
-              textTransform: "uppercase",
-              color: "var(--sd-ink)",
-            }}
-          >
-            Findings ({findings.length})
-          </span>
+          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+            <span
+              className="sd-mono"
+              style={{
+                fontSize: "11.5px",
+                fontWeight: 600,
+                letterSpacing: "0.06em",
+                textTransform: "uppercase",
+                color: "var(--sd-ink)",
+              }}
+            >
+              Findings ({findings.length})
+            </span>
+            {report?.engine.extractor === "tesseract-ocr" && (
+              <span
+                className="sd-badge sd-badge-move"
+                style={{ fontSize: "9.5px", padding: "1px 6px" }}
+                title="Extracted 100% client-side via lazy Tesseract WASM (0 bytes uploaded)"
+              >
+                <ScanText size={10} />
+                LOCAL OCR
+              </span>
+            )}
+          </div>
           <div
             role="group"
             aria-label="Finding sort order"
@@ -278,6 +294,43 @@ export function FindingsSidebar({
                   <div style={{ color: "var(--sd-quiet)", marginTop: "3px" }}>{iss.message}</div>
                 </div>
               ))}
+              {onRunLocalOcr &&
+                report.readabilityIssues.some((iss) => iss.code === "SCANNED_LOW_TEXT_LAYER") && (
+                  <div
+                    style={{
+                      marginTop: "12px",
+                      paddingTop: "12px",
+                      borderTop: "1px solid var(--sd-del-border)",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: "7px",
+                    }}
+                  >
+                    <button
+                      type="button"
+                      onClick={onRunLocalOcr}
+                      className="sd-btn sd-btn-active"
+                      style={{
+                        width: "100%",
+                        justifyContent: "center",
+                        padding: "8px 12px",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                      }}
+                    >
+                      <ScanText size={14} />
+                      Run Local OCR in Browser (0 bytes uploaded)
+                    </button>
+                    <div className="sd-mono" style={{ fontSize: "10.5px", color: "var(--sd-quiet)", lineHeight: 1.4 }}>
+                      Lazily loads Tesseract WASM on your CPU — digital PDFs pay 0 KB overhead.
+                    </div>
+                    {ocrError && (
+                      <div className="sd-mono" style={{ fontSize: "11px", color: "var(--sd-del)", lineHeight: 1.4 }}>
+                        OCR failed: {ocrError}
+                      </div>
+                    )}
+                  </div>
+                )}
             </div>
           </div>
         ) : report && visible.length === 0 ? (

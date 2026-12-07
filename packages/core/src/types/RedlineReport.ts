@@ -80,7 +80,7 @@ export interface PdfRedlineReport {
   schemaVersion: "0.1";
   engine: {
     name: "soupdiff";
-    extractor: "pdfjs" | "pdfium";
+    extractor: "pdfjs" | "pdfium" | "tesseract-ocr";
     durationMs: number;
   };
   status: "OK" | "UNREADABLE";
@@ -104,4 +104,6 @@ export interface CompareOptions {
   onProgress?: (stage: CompareStage, progress: number) => void;
   /** Suppress repeating top/bottom margin bands (default true). */
   suppressMargins?: boolean;
+  /** Bypass the V2 low-text readability guard (used after local OCR extraction). */
+  skipReadabilityGuard?: boolean;
 }

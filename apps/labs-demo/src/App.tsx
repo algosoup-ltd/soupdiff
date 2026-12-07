@@ -239,6 +239,7 @@ export function App() {
         fileNameA={fileNameA}
         fileNameB={fileNameB}
         theme={theme}
+        ocrAssetBaseUrl="/ocr"
         onReplaceFile={handleReplaceFile}
         sidebarFooterSlot={
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>

@@ -1,6 +1,6 @@
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import { describe, expect, it } from "vitest";
-import { comparePdfs } from "../src/index.js";
+import { compareDocumentGeometries, comparePdfs, type DocumentGeometry } from "../src/index.js";
 
 async function buildLinesPdf(
   pages: Array<{
@@ -341,5 +341,52 @@ describe("Hardening Edge Classes — Regression Guards", () => {
     expect(rep.findings).toHaveLength(1);
     expect(rep.findings[0]!.beforeText).toContain("Timestamp");
     expect(rep.findings[0]!.afterText).toContain("hashclock");
+  });
+
+  it("compareDocumentGeometries runs full semantic escalation on synthetic OCR word runs with extractorName='tesseract-ocr'", () => {
+    const makeOcrGeom = (cap: string, modal: string): DocumentGeometry => {
+      const words = `1. Liability. Supplier ${modal} pay ${cap} within 14 days.`.split(" ");
+      let x = 54;
+      const runs = words.map((w) => {
+        const width = w.length * 5.8;
+        const rect = { x0: x, y0: 120, x1: x + width, y1: 132 };
+        const charOffsets = Array.from({ length: w.length + 1 }, (_, i) => x + (width * i) / w.length);
+        x += width + 4.5;
+        return {
+          text: w,
+          rect,
+          fontName: "ocr",
+          fontSize: 11,
+          isBold: false,
+          charOffsets,
+        };
+      });
+      return {
+        extractor: "tesseract-ocr",
+        pages: [
+          {
+            pageIndex: 0,
+            width: 595,
+            height: 842,
+            runs,
+            segments: [],
+            imageRects: [],
+            images: [],
+          },
+        ],
+      };
+    };
+
+    const rep = compareDocumentGeometries(
+      makeOcrGeom("GBP 50,000", "shall"),
+      makeOcrGeom("GBP 75,000", "shall not"),
+      { extractorName: "tesseract-ocr", skipReadabilityGuard: true },
+    );
+
+    expect(rep.status).toBe("OK");
+    expect(rep.engine.extractor).toBe("tesseract-ocr");
+    expect(rep.findings).toHaveLength(2);
+    expect(rep.findings.some((f) => f.category === "MODAL_NEGATION" && f.severity === "HIGH")).toBe(true);
+    expect(rep.findings.some((f) => f.category === "NUMERIC_EDIT" && f.severity === "HIGH")).toBe(true);
   });
 });

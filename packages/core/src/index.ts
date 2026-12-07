@@ -1,5 +1,6 @@
 import type {
   CompareOptions,
+  DocumentGeometry,
   FindingSeverity,
   LogicalDocument,
   PdfRedlineReport,
@@ -43,7 +44,7 @@ function sortKeyX(f: Omit<RedlineFinding, "id">): number {
 }
 
 function buildUnreadableReport(
-  extractorName: "pdfjs" | "pdfium",
+  extractorName: "pdfjs" | "pdfium" | "tesseract-ocr",
   durationMs: number,
   pagesA: number,
   pagesB: number,
@@ -70,68 +71,36 @@ function buildUnreadableReport(
 }
 
 /**
- * Compares two PDF files (`v1` vs `v2`) in their original visual layout without breaking on
- * cross-page reflow, repeating margin noise, two-column splits, or shifted table rows.
- * Runs 100% locally in Node.js or browser Web Workers (0 outbound network requests).
+ * Pure geometry-to-redline pipeline shared by digital PDF extraction (`PdfJsExtractor`)
+ * and optional local OCR extractors (e.g. lazy browser WASM `tesseract.js`).
  */
-export async function comparePdfs(
-  pdfA: Uint8Array,
-  pdfB: Uint8Array,
-  options: CompareOptions & { extractor?: PdfExtractor } = {},
-): Promise<PdfRedlineReport> {
-  const startedAt = Date.now();
-  const extractor = options.extractor ?? new PdfJsExtractor();
+export function compareDocumentGeometries(
+  geomA: DocumentGeometry,
+  geomB: DocumentGeometry,
+  options: CompareOptions & {
+    extractorName?: "pdfjs" | "pdfium" | "tesseract-ocr";
+    startedAt?: number;
+  } = {},
+): PdfRedlineReport {
+  const startedAt = options.startedAt ?? Date.now();
+  const extractorName = options.extractorName ?? "pdfjs";
   const reportProgress = options.onProgress;
 
-  reportProgress?.("extracting", 0.12);
-
-  const issues: ReadabilityIssue[] = [];
-  let geomA = null;
-  let geomB = null;
-
-  try {
-    geomA = await extractor.extract(pdfA);
-  } catch (err) {
-    const pdfErr =
-      err instanceof PdfExtractionError
-        ? err
-        : new PdfExtractionError("CORRUPT_PDF", err instanceof Error ? err.message : String(err));
-    issues.push({ code: pdfErr.code, side: "A", pages: [], message: pdfErr.message });
-  }
-
-  try {
-    geomB = await extractor.extract(pdfB);
-  } catch (err) {
-    const pdfErr =
-      err instanceof PdfExtractionError
-        ? err
-        : new PdfExtractionError("CORRUPT_PDF", err instanceof Error ? err.message : String(err));
-    issues.push({ code: pdfErr.code, side: "B", pages: [], message: pdfErr.message });
-  }
-
-  if (!geomA || !geomB || issues.length > 0) {
-    return buildUnreadableReport(
-      extractor.name,
-      Date.now() - startedAt,
-      geomA?.pages.length ?? 0,
-      geomB?.pages.length ?? 0,
-      issues,
-    );
-  }
-
   // V2: check low-text-layer / scanned pages before diffing so we never falsely report "0 changes".
-  const scanIssues = [
-    ...checkReadability(geomA, "A"),
-    ...checkReadability(geomB, "B"),
-  ];
-  if (scanIssues.length > 0) {
-    return buildUnreadableReport(
-      extractor.name,
-      Date.now() - startedAt,
-      geomA.pages.length,
-      geomB.pages.length,
-      scanIssues,
-    );
+  if (!options.skipReadabilityGuard) {
+    const scanIssues = [
+      ...checkReadability(geomA, "A"),
+      ...checkReadability(geomB, "B"),
+    ];
+    if (scanIssues.length > 0) {
+      return buildUnreadableReport(
+        extractorName,
+        Date.now() - startedAt,
+        geomA.pages.length,
+        geomB.pages.length,
+        scanIssues,
+      );
+    }
   }
 
   reportProgress?.("filtering_margins", 0.34);
@@ -225,7 +194,7 @@ export async function comparePdfs(
     schemaVersion: "0.1",
     engine: {
       name: "soupdiff",
-      extractor: extractor.name,
+      extractor: extractorName,
       durationMs: Math.max(1, Date.now() - startedAt),
     },
     status: "OK",
@@ -244,4 +213,61 @@ export async function comparePdfs(
     syncAnchors,
     findings,
   };
+}
+
+/**
+ * Compares two PDF files (`v1` vs `v2`) in their original visual layout without breaking on
+ * cross-page reflow, repeating margin noise, two-column splits, or shifted table rows.
+ * Runs 100% locally in Node.js or browser Web Workers (0 outbound network requests).
+ */
+export async function comparePdfs(
+  pdfA: Uint8Array,
+  pdfB: Uint8Array,
+  options: CompareOptions & { extractor?: PdfExtractor } = {},
+): Promise<PdfRedlineReport> {
+  const startedAt = Date.now();
+  const extractor = options.extractor ?? new PdfJsExtractor();
+  const reportProgress = options.onProgress;
+
+  reportProgress?.("extracting", 0.12);
+
+  const issues: ReadabilityIssue[] = [];
+  let geomA = null;
+  let geomB = null;
+
+  try {
+    geomA = await extractor.extract(pdfA);
+  } catch (err) {
+    const pdfErr =
+      err instanceof PdfExtractionError
+        ? err
+        : new PdfExtractionError("CORRUPT_PDF", err instanceof Error ? err.message : String(err));
+    issues.push({ code: pdfErr.code, side: "A", pages: [], message: pdfErr.message });
+  }
+
+  try {
+    geomB = await extractor.extract(pdfB);
+  } catch (err) {
+    const pdfErr =
+      err instanceof PdfExtractionError
+        ? err
+        : new PdfExtractionError("CORRUPT_PDF", err instanceof Error ? err.message : String(err));
+    issues.push({ code: pdfErr.code, side: "B", pages: [], message: pdfErr.message });
+  }
+
+  if (!geomA || !geomB || issues.length > 0) {
+    return buildUnreadableReport(
+      extractor.name,
+      Date.now() - startedAt,
+      geomA?.pages.length ?? 0,
+      geomB?.pages.length ?? 0,
+      issues,
+    );
+  }
+
+  return compareDocumentGeometries(geomA, geomB, {
+    ...options,
+    extractorName: extractor.name,
+    startedAt,
+  });
 }

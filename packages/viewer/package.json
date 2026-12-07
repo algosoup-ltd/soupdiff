@@ -10,8 +10,18 @@
     "directory": "packages/viewer"
   },
   "bugs": "https://github.com/algosoup-ltd/soupdiff/issues",
-  "keywords": ["pdf", "diff", "viewer", "react", "redline", "zero-upload"],
-  "files": ["dist", "src/tokens.css"],
+  "keywords": [
+    "pdf",
+    "diff",
+    "viewer",
+    "react",
+    "redline",
+    "zero-upload"
+  ],
+  "files": [
+    "dist",
+    "src/tokens.css"
+  ],
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -29,7 +39,8 @@
   "dependencies": {
     "@algosoup/soupdiff": "workspace:*",
     "lucide-react": "^0.511.0",
-    "pdfjs-dist": "^4.10.38"
+    "pdfjs-dist": "^4.10.38",
+    "tesseract.js": "^7.0.0"
   },
   "peerDependencies": {
     "react": "^18.0.0 || ^19.0.0",

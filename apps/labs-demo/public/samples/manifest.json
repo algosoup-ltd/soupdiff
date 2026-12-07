@@ -48,7 +48,7 @@
       "99.95% → 99.90% SLA & date change",
       "Removed deprecated add-on row"
     ],
-    "bytesA": 6174,
+    "bytesA": 6173,
     "bytesB": 6395
   },
   {
@@ -65,8 +65,8 @@
       "Moved §4.2 → §5.1 (85 °C → 75 °C)",
       "must verify → should verify HIGH modal"
     ],
-    "bytesA": 5290,
-    "bytesB": 5288
+    "bytesA": 5289,
+    "bytesB": 5286
   },
   {
     "id": "offer-letter",
@@ -98,7 +98,7 @@
       "Suppresses repeated continuation header",
       "Isolates exactly 1 inserted row + 1 Page 2 cell edit"
     ],
-    "bytesA": 7068,
+    "bytesA": 7069,
     "bytesB": 7245
   },
   {
@@ -114,8 +114,8 @@
       "Net R&D Spend row inserted without cascading noise",
       "£19.6M → £16.1M EBITDA & £24.0M → £31.5M Net Debt"
     ],
-    "bytesA": 3454,
-    "bytesB": 3541
+    "bytesA": 3453,
+    "bytesB": 3540
   },
   {
     "id": "renumber-msa",
@@ -130,7 +130,7 @@
       "Zero false-positive numeric noise from 2.2 → 2.3",
       "Still catches 48 → 72 hours & £500k → £250k HIGH"
     ],
-    "bytesA": 3084,
+    "bytesA": 3085,
     "bytesB": 3233
   },
   {
@@ -162,23 +162,23 @@
       "15/16 pages red in Naive Pixel Diff vs 5 exact edits",
       "Virtualised rendering + shifted-page jump-sync"
     ],
-    "bytesA": 25230,
+    "bytesA": 25231,
     "bytesB": 26719
   },
   {
     "id": "scanned-exhibit",
-    "title": "Scanned Compliance Certificate (Guard)",
-    "shortLabel": "Scanned Exhibit (V2 Guard)",
+    "title": "Scanned Amendment Exhibit (V2 Guard + Local OCR)",
+    "shortLabel": "Scanned Exhibit (V2 Guard + OCR)",
     "genre": "Image-Only Scanned PDF",
-    "subtitle": "Photocopied image-only PDF with zero embedded text layer — demonstrates soupdiff's honest V2 readability guard refusing to report a false '0 changes'.",
+    "subtitle": "Rasterised image-only contract with zero embedded text layer — trips the honest V2 guard immediately, then offers 1-click local browser WASM OCR (0 bytes uploaded) to surface GBP 50,000 → GBP 75,000, shall notify → shall not notify, and 14 → 30 days.",
     "fileNameA": "scanned-exhibit-v1.pdf",
     "fileNameB": "scanned-exhibit-v2.pdf",
     "highlights": [
       "Zero text layer detected on Pages 1–2",
-      "Explicit SCANNED_LOW_TEXT_LAYER status",
-      "Never lies '0 changes'"
+      "Explicit SCANNED_LOW_TEXT_LAYER guard",
+      "1-click local Tesseract WASM OCR fallback"
     ],
-    "bytesA": 1456,
-    "bytesB": 1457
+    "bytesA": 154856,
+    "bytesB": 154993
   }
 ]
