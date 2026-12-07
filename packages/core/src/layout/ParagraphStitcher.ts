@@ -17,9 +17,15 @@ interface VisualLine {
   isBold: boolean;
 }
 
-const CLAUSE_PREFIX_RE = /^\s*(?:§\s*)?(\d+(?:\.\d+)*)\b\.?\s+/;
+// Match genuine numbered clause/section headings only:
+//  - multi-level clauses ("1.2 ", "2.10 ", "1.4A " — uppercase suffix only so "2.85x" never matches)
+//  - single integers with mandatory dot/paren + capitalised heading ("1. Scope", "3. REPRESENTATIONS")
+//  - legal sub-clauses ("(a) ", "(i) ", "§ 6.2 ")
+// NEVER match bare mid-sentence wrapped numbers like "72 hours" or multipliers like "2.85x".
+const CLAUSE_PREFIX_RE =
+  /^\s*(?:§\s*)?(\d+\.\d+[A-Z]?|\d+[.)](?=\s+[A-Z])|\([a-z]{1,3}\)|[A-Z]\d+\.)\s+/;
 const SECTION_HEADING_RE =
-  /^\s*(?:ITEM\s+\d+|SCHEDULE\s+[A-Z0-9]+|TABLE\s+\d+|SECTION\s+\d+|APPENDIX\s+[A-Z0-9]+)/i;
+  /^\s*(?:ITEM\s+\d+|SCHEDULE\s+[A-Z0-9]+|TABLE\s+\d+|SECTION\s+\d+|ARTICLE\s+\d+|ANNEX\s+[A-Z0-9]+|FIGURE\s+\d+|NOTE\s+\d+|CLAUSE\s+\d+|APPENDIX\s+[A-Z0-9]+)/i;
 
 function buildVisualLines(
   runs: TextRun[],

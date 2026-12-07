@@ -5,8 +5,10 @@ export interface MarginFilterResult {
   ignoredPaginationNoiseItems: number;
 }
 
-const TOP_BAND_RATIO = 0.085;
-const BOTTOM_BAND_RATIO = 0.085;
+const TOP_BAND_RATIO = 0.068;
+const BOTTOM_BAND_RATIO = 0.075;
+
+const BODY_CLAUSE_START_RE = /^\s*(?:clause\s+\d+|article\s+\d+|\d+\.\d+\s+[A-Z])/i;
 
 /** Normalises digits and revision tokens so "Page 4 of 12" and "Page 5 of 13" share one signature. */
 function marginSignature(text: string): string {
@@ -18,7 +20,7 @@ function marginSignature(text: string): string {
     .trim();
 }
 
-function groupBandLines(runs: TextRun[]): Array<{ signature: string; runs: TextRun[] }> {
+function groupBandLines(runs: TextRun[]): Array<{ signature: string; text: string; runs: TextRun[] }> {
   const sorted = [...runs].sort((a, b) => a.rect.y0 - b.rect.y0 || a.rect.x0 - b.rect.x0);
   const groups: TextRun[][] = [];
   for (const run of sorted) {
@@ -29,11 +31,14 @@ function groupBandLines(runs: TextRun[]): Array<{ signature: string; runs: TextR
       groups.push([run]);
     }
   }
-  return groups.map((g) => {
-    const ordered = g.sort((a, b) => a.rect.x0 - b.rect.x0);
-    const joined = ordered.map((r) => r.text).join(" ");
-    return { signature: marginSignature(joined), runs: ordered };
-  });
+  return groups
+    .map((g) => {
+      const ordered = g.sort((a, b) => a.rect.x0 - b.rect.x0);
+      const joined = ordered.map((r) => r.text).join(" ").trim();
+      return { signature: marginSignature(joined), text: joined, runs: ordered };
+    })
+    // Guard: never mistake full body sentences or numbered clauses for repeating header/footer bands.
+    .filter((l) => l.text.length <= 105 && !BODY_CLAUSE_START_RE.test(l.text));
 }
 
 /**

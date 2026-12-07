@@ -12,7 +12,9 @@ const MODAL_OR_NEGATION_RE =
 const NEGATION_TOKEN_RE = /\b(not|no|never|without|excluding|unless|except)\b/i;
 
 const NUMERIC_OR_VALUE_RE =
-  /(?:[£$€]\s?\d[\d,.]*[kmbKMB]?|\b\d+(?:[.,]\d+)?\s?(?:%|days?|months?|years?|hrs?|hours?|ms|s|v|mv|c|°c|db|mb|gb|kg|units?)\b|\b\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{4}\b|(?:\+\/-|±)\s*\d+(?:\.\d+)?%?|-?\d+(?:[.,]\d+)?\s*(?:%|C|V|ms|M|K|B)\b)/i;
+  /(?:[£$€¥]\s?\d[\d,.]*[kmbKMB]?|\(\s*[£$€¥]?\d[\d,.]*[kmbKMB%]?\s*\)|\b\d+(?:[.,]\d+)?\s?(?:%|bps|pp|x|days?|months?|years?|hrs?|hours?|ms|s|v|mv|c|°c|db|mb|gb|kg|units?)\b|\b\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{4}\b|\b20\d{2}-\d{2}-\d{2}\b|(?:\+\/-|±)\s*\d+(?:\.\d+)?%?|-?\d+(?:[.,]\d+)?\s*(?:%|C|V|ms|M|K|B|x)\b)/i;
+
+const DRAFT_COUNTER_RE = /^(?:draft)\s+\d+$/i;
 
 const BARE_NUMBER_RE = /-?\d[\d,.]*/;
 
@@ -51,10 +53,14 @@ export function classifyEdit(
     };
   }
 
-  // 2. Numeric, monetary, percentage, tolerance, duration, or date edit.
+  // 2. Numeric, monetary, percentage, tolerance, duration, or date edit
+  //    (excluding benign draft counter labels like "DRAFT 1 -> DRAFT 2").
+  const isBenignDraftCounter =
+    DRAFT_COUNTER_RE.test(contextBefore.trim()) && DRAFT_COUNTER_RE.test(contextAfter.trim());
   const numericChanged =
-    NUMERIC_OR_VALUE_RE.test(pairCtx) ||
-    (BARE_NUMBER_RE.test(beforeText) && BARE_NUMBER_RE.test(afterText) && beforeText !== afterText);
+    !isBenignDraftCounter &&
+    (NUMERIC_OR_VALUE_RE.test(pairCtx) ||
+      (BARE_NUMBER_RE.test(beforeText) && BARE_NUMBER_RE.test(afterText) && beforeText !== afterText));
 
   if (numericChanged) {
     const left = trimForTitle(contextBefore || beforeText);

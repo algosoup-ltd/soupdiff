@@ -132,16 +132,56 @@ export function diffParagraphBlocks(
     }
   });
 
-  // Pass 2: greedy maximum-similarity bipartite matching over remaining blocks.
+  // Pass 2: greedy maximum-similarity bipartite matching over remaining blocks
+  // accelerated via an inverted 2-gram + unigram index so 100p+ docs avoid O(U_A * U_B).
   const normA = blocksA.map((b) => normalizeForMatch(b.text));
   const normB = blocksB.map((b) => normalizeForMatch(b.text));
+
+  const indexB = new Map<string, number[]>();
+  const addKey = (key: string, idx: number) => {
+    let list = indexB.get(key);
+    if (!list) {
+      list = [];
+      indexB.set(key, list);
+    }
+    list.push(idx);
+  };
+
+  for (let j = 0; j < blocksB.length; j++) {
+    if (matchedB.has(j)) continue;
+    const nb = normB[j]!;
+    if (!nb) continue;
+    const sh = shingles(nb, 2);
+    for (const s of sh) addKey(`s:${s}`, j);
+    const words = nb.split(" ");
+    if (words.length <= 10) {
+      for (const w of words) {
+        if (w.length >= 3) addKey(`w:${w}`, j);
+      }
+    }
+  }
 
   const scored: Array<{ idxA: number; idxB: number; sim: number }> = [];
   for (let i = 0; i < blocksA.length; i++) {
     if (matchedA.has(i)) continue;
-    for (let j = 0; j < blocksB.length; j++) {
+    const na = normA[i]!;
+    if (!na) continue;
+    const candidates = new Set<number>();
+    for (const s of shingles(na, 2)) {
+      const hits = indexB.get(`s:${s}`);
+      if (hits) for (const j of hits) candidates.add(j);
+    }
+    const wordsA = na.split(" ");
+    if (wordsA.length <= 10) {
+      for (const w of wordsA) {
+        if (w.length < 3) continue;
+        const hits = indexB.get(`w:${w}`);
+        if (hits) for (const j of hits) candidates.add(j);
+      }
+    }
+    for (const j of candidates) {
       if (matchedB.has(j)) continue;
-      const sim = blockSimilarity(normA[i]!, normB[j]!);
+      const sim = blockSimilarity(na, normB[j]!);
       if (sim >= 0.52) {
         scored.push({ idxA: i, idxB: j, sim });
       }
@@ -240,7 +280,47 @@ export function diffParagraphBlocks(
       });
     }
 
-    for (const h of hunks) {
+    // Coalesce multiple benign non-HIGH edits on a single short ALL-CAPS banner/title line
+    // (e.g. "UNAUDITED BASELINE · FY 2026 (DRAFT 1)" -> "UNAUDITED RESTATEMENT · FY 2026 (DRAFT 2)")
+    // into one unified heading finding instead of fragmenting into micro-diffs.
+    const rawA = a.text.slice(offsetA);
+    const rawB = b.text.slice(offsetB);
+    const isShortBannerLine =
+      !isMoved &&
+      hunks.length >= 2 &&
+      rawA.length <= 110 &&
+      rawB.length <= 110 &&
+      !/[a-z]/.test(rawA) &&
+      !/[a-z]/.test(rawB);
+
+    const classifiedHunks = hunks.map((h) => ({
+      h,
+      cls: classifyEdit(h.beforeText, h.afterText, h.contextBefore, h.contextAfter),
+    }));
+
+    if (isShortBannerLine && classifiedHunks.every((c) => c.cls.severity !== "HIGH")) {
+      const firstH = classifiedHunks[0]!.h;
+      const lastH = classifiedHunks[classifiedHunks.length - 1]!.h;
+      const spanA: [number, number] | undefined =
+        firstH.rangeA && lastH.rangeA ? [firstH.rangeA[0] + offsetA, lastH.rangeA[1] + offsetA] : undefined;
+      const spanB: [number, number] | undefined =
+        firstH.rangeB && lastH.rangeB ? [firstH.rangeB[0] + offsetB, lastH.rangeB[1] + offsetB] : undefined;
+      const mergedBefore = spanA ? a.text.slice(spanA[0], spanA[1]).trim() : rawA.trim();
+      const mergedAfter = spanB ? b.text.slice(spanB[0], spanB[1]).trim() : rawB.trim();
+      findings.push({
+        category: "TEXT_EDIT",
+        severity: "MEDIUM",
+        title: `Banner edited: "${mergedBefore.slice(0, 42)}${mergedBefore.length > 42 ? "…" : ""}" → "${mergedAfter.slice(0, 42)}${mergedAfter.length > 42 ? "…" : ""}"`,
+        beforeText: mergedBefore,
+        afterText: mergedAfter,
+        contextLabel: clauseTag,
+        boxesA: spanA ? resolveSpansToPageBoxes(a.spans, spanA) : resolveSpansToPageBoxes(a.spans),
+        boxesB: spanB ? resolveSpansToPageBoxes(b.spans, spanB) : resolveSpansToPageBoxes(b.spans),
+      });
+      continue;
+    }
+
+    for (const { h, cls } of classifiedHunks) {
       const rangeA: [number, number] | undefined = h.rangeA
         ? [h.rangeA[0] + offsetA, h.rangeA[1] + offsetA]
         : undefined;
@@ -248,7 +328,6 @@ export function diffParagraphBlocks(
         ? [h.rangeB[0] + offsetB, h.rangeB[1] + offsetB]
         : undefined;
 
-      const cls = classifyEdit(h.beforeText, h.afterText, h.contextBefore, h.contextAfter);
       const boxesA = rangeA ? resolveSpansToPageBoxes(a.spans, rangeA) : resolveSpansToPageBoxes(a.spans);
       const boxesB = rangeB ? resolveSpansToPageBoxes(b.spans, rangeB) : resolveSpansToPageBoxes(b.spans);
 
@@ -288,9 +367,31 @@ export function diffParagraphBlocks(
     }
   }
 
+  // Helper: detects standalone section headings (e.g. "3. REPRESENTATIONS & COMPLETION MECHANICS")
+  // so contiguous newly inserted/deleted heading + child sub-clause (e.g. "3.1 Warranties...") merge cleanly.
+  const isStandaloneSectionHeading = (block: ParagraphBlock): boolean => {
+    const clean = block.text.replace(/\s+/g, " ").trim();
+    if (clean.length > 90) return false;
+    const barePrefix = block.headingPrefix?.replace(/[.)]+$/, "");
+    if (barePrefix && /^\d+$/.test(barePrefix) && !/[a-z]/.test(clean)) {
+      return true;
+    }
+    return /^(?:SECTION|ARTICLE|PART|SCHEDULE|EXHIBIT)\s+[A-Z0-9]+/i.test(clean) && clean.split(" ").length <= 12;
+  };
+
+  const isChildOfSectionHeading = (head: ParagraphBlock, next: ParagraphBlock): boolean => {
+    if (head.pageRange[1] !== next.pageRange[0]) return false;
+    const headBase = head.headingPrefix?.replace(/[.)]+$/, "");
+    if (headBase && next.headingPrefix) {
+      return next.headingPrefix.startsWith(`${headBase}.`);
+    }
+    return false;
+  };
+
   // Pass 3: Unmatched insertions in B (anchored to exact seam on A!).
-  blocksB.forEach((b, idxB) => {
-    if (matchedB.has(idxB)) return;
+  for (let idxB = 0; idxB < blocksB.length; idxB++) {
+    if (matchedB.has(idxB)) continue;
+    const b = blocksB[idxB]!;
     let anchorA: SeamAnchor | undefined;
     for (let prev = idxB - 1; prev >= 0; prev--) {
       const mp = pairByB.get(prev);
@@ -309,22 +410,46 @@ export function diffParagraphBlocks(
       }
     }
 
-    const preview = b.text.replace(/\s+/g, " ").trim();
+    // Group standalone inserted section heading with its contiguous newly inserted child clause(s).
+    const groupedBlocks: ParagraphBlock[] = [b];
+    if (isStandaloneSectionHeading(b)) {
+      while (
+        idxB + 1 < blocksB.length &&
+        !matchedB.has(idxB + 1) &&
+        isChildOfSectionHeading(b, blocksB[idxB + 1]!)
+      ) {
+        idxB++;
+        groupedBlocks.push(blocksB[idxB]!);
+      }
+    }
+
+    const combinedText = groupedBlocks.map((gb) => gb.text.replace(/\s+/g, " ").trim()).join(" — ");
+    const combinedBoxes = groupedBlocks.flatMap((gb) => resolveSpansToPageBoxes(gb.spans));
+    const leadLabel =
+      groupedBlocks.length > 1 && b.headingPrefix
+        ? `section ${b.headingPrefix}`
+        : b.headingPrefix
+          ? `clause ${b.headingPrefix}`
+          : "paragraph";
+
     findings.push({
       category: "TEXT_EDIT",
       severity: "MEDIUM",
-      title: `Inserted ${b.headingPrefix ? `clause ${b.headingPrefix}` : "paragraph"}: "${preview.slice(0, 60)}${preview.length > 60 ? "…" : ""}"`,
-      afterText: preview,
-      contextLabel: b.headingPrefix ? `Clause ${b.headingPrefix} · p.${b.pageRange[0] + 1}` : `Inserted on p.${b.pageRange[0] + 1}`,
+      title: `Inserted ${leadLabel}: "${combinedText.slice(0, 68)}${combinedText.length > 68 ? "…" : ""}"`,
+      afterText: combinedText,
+      contextLabel: b.headingPrefix
+        ? `${groupedBlocks.length > 1 ? "Section" : "Clause"} ${b.headingPrefix} · p.${b.pageRange[0] + 1}`
+        : `Inserted on p.${b.pageRange[0] + 1}`,
       boxesA: [],
-      boxesB: resolveSpansToPageBoxes(b.spans),
+      boxesB: combinedBoxes,
       anchorA,
     });
-  });
+  }
 
   // Pass 4: Unmatched deletions from A (anchored to exact seam on B!).
-  blocksA.forEach((a, idxA) => {
-    if (matchedA.has(idxA)) return;
+  for (let idxA = 0; idxA < blocksA.length; idxA++) {
+    if (matchedA.has(idxA)) continue;
+    const a = blocksA[idxA]!;
     let anchorB: SeamAnchor | undefined;
     for (let prev = idxA - 1; prev >= 0; prev--) {
       const mp = pairByA.get(prev);
@@ -343,18 +468,40 @@ export function diffParagraphBlocks(
       }
     }
 
-    const preview = a.text.replace(/\s+/g, " ").trim();
+    const groupedBlocks: ParagraphBlock[] = [a];
+    if (isStandaloneSectionHeading(a)) {
+      while (
+        idxA + 1 < blocksA.length &&
+        !matchedA.has(idxA + 1) &&
+        isChildOfSectionHeading(a, blocksA[idxA + 1]!)
+      ) {
+        idxA++;
+        groupedBlocks.push(blocksA[idxA]!);
+      }
+    }
+
+    const combinedText = groupedBlocks.map((ga) => ga.text.replace(/\s+/g, " ").trim()).join(" — ");
+    const combinedBoxes = groupedBlocks.flatMap((ga) => resolveSpansToPageBoxes(ga.spans));
+    const leadLabel =
+      groupedBlocks.length > 1 && a.headingPrefix
+        ? `section ${a.headingPrefix}`
+        : a.headingPrefix
+          ? `clause ${a.headingPrefix}`
+          : "paragraph";
+
     findings.push({
       category: "TEXT_EDIT",
       severity: "MEDIUM",
-      title: `Removed ${a.headingPrefix ? `clause ${a.headingPrefix}` : "paragraph"}: "${preview.slice(0, 60)}${preview.length > 60 ? "…" : ""}"`,
-      beforeText: preview,
-      contextLabel: a.headingPrefix ? `Clause ${a.headingPrefix} · p.${a.pageRange[0] + 1}` : `Removed from p.${a.pageRange[0] + 1}`,
-      boxesA: resolveSpansToPageBoxes(a.spans),
+      title: `Removed ${leadLabel}: "${combinedText.slice(0, 68)}${combinedText.length > 68 ? "…" : ""}"`,
+      beforeText: combinedText,
+      contextLabel: a.headingPrefix
+        ? `${groupedBlocks.length > 1 ? "Section" : "Clause"} ${a.headingPrefix} · p.${a.pageRange[0] + 1}`
+        : `Removed from p.${a.pageRange[0] + 1}`,
+      boxesA: combinedBoxes,
       boxesB: [],
       anchorB,
     });
-  });
+  }
 
   return {
     findings,

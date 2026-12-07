@@ -104,7 +104,21 @@ function findBorderedGridsOnPage(page: PageGeometry): RawGrid[] {
 
   if (horiz.length < 3 || vert.length < 3) return [];
 
-  // Group horizontal lines into contiguous table bands based on vertical spacing <= 55pt.
+  // Group horizontal lines into contiguous bordered tables ONLY when vertical ruling lines
+  // physically bridge the gap between consecutive horizontal rules (prevents merging two stacked tables).
+  const hasVerticalBridge = (yTop: number, yBot: number, xMin: number, xMax: number): boolean => {
+    if (yBot - yTop <= 3) return true;
+    const midY = (yTop + yBot) / 2;
+    let bridges = 0;
+    for (const v of vert) {
+      if (v.x0 >= xMin - 6 && v.x0 <= xMax + 6 && v.y0 <= midY + 2 && v.y1 >= midY - 2) {
+        bridges++;
+        if (bridges >= 2) return true;
+      }
+    }
+    return false;
+  };
+
   const hSorted = [...horiz].sort((a, b) => a.y0 - b.y0);
   const bands: typeof horiz[] = [];
   for (const seg of hSorted) {
@@ -115,7 +129,8 @@ function findBorderedGridsOnPage(page: PageGeometry): RawGrid[] {
       lastSeg &&
       seg.y0 - lastSeg.y0 <= 55 &&
       Math.abs(seg.x0 - lastSeg.x0) <= 25 &&
-      Math.abs(seg.x1 - lastSeg.x1) <= 25
+      Math.abs(seg.x1 - lastSeg.x1) <= 25 &&
+      hasVerticalBridge(lastSeg.y0, seg.y0, Math.min(lastSeg.x0, seg.x0), Math.max(lastSeg.x1, seg.x1))
     ) {
       lastBand.push(seg);
     } else {

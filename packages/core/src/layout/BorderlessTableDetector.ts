@@ -99,22 +99,31 @@ function clusterStops(xs: number[], tolerance = 14): number[] {
   return clusters.map((c) => c.reduce((s, v) => s + v, 0) / c.length);
 }
 
-function isTwoColumnProseBand(lines: ColumnarLine[], pageWidth: number): boolean {
-  // Reject 2-column prose where both segments are wide text paragraphs (> 30% page width each)
-  // rather than short tabular cells/numbers.
+function isMultiColumnProseBand(lines: ColumnarLine[], pageWidth: number): boolean {
+  // 1. Reject 2-column prose where both segments are wide text paragraphs (> 28% page width each).
   const allTwoSegs = lines.every((l) => l.segments.length === 2);
-  if (!allTwoSegs) return false;
-  const widePairs = lines.filter((l) => {
-    const w0 = l.segments[0]!.rect.x1 - l.segments[0]!.rect.x0;
-    const w1 = l.segments[1]!.rect.x1 - l.segments[1]!.rect.x0;
-    return w0 > pageWidth * 0.28 && w1 > pageWidth * 0.28;
+  if (allTwoSegs) {
+    const widePairs = lines.filter((l) => {
+      const w0 = l.segments[0]!.rect.x1 - l.segments[0]!.rect.x0;
+      const w1 = l.segments[1]!.rect.x1 - l.segments[1]!.rect.x0;
+      return w0 > pageWidth * 0.28 && w1 > pageWidth * 0.28;
+    });
+    if (widePairs.length >= Math.ceil(lines.length * 0.4)) return true;
+  }
+
+  // 2. Reject 3-column (or N-column) prose where non-first columns contain flowing multi-word
+  //    prose sentences rather than short tabular labels/numbers.
+  const proseRightLines = lines.filter((l) => {
+    const nonFirst = l.segments.slice(1);
+    const proseCols = nonFirst.filter((s) => s.text.split(/\s+/).length >= 4 && !/^[£$€¥(]?-?\d/.test(s.text));
+    return proseCols.length >= Math.max(1, Math.ceil(nonFirst.length * 0.5));
   });
-  return widePairs.length >= Math.ceil(lines.length * 0.4);
+  return proseRightLines.length >= Math.ceil(lines.length * 0.45);
 }
 
 function looksTabularBand(lines: ColumnarLine[], pageWidth: number): boolean {
   if (lines.length < 3) return false;
-  if (isTwoColumnProseBand(lines, pageWidth)) return false;
+  if (isMultiColumnProseBand(lines, pageWidth)) return false;
 
   // Require >= 3 columns on majority of lines, OR 2 columns where the right column is predominantly numeric/short values.
   const threePlus = lines.filter((l) => l.segments.length >= 3).length;

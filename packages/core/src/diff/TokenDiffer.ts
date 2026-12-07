@@ -112,7 +112,7 @@ function diffTokenArrays(a: WordToken[], b: WordToken[]): EditOp[] {
 }
 
 const UNIT_CONTEXT_RE =
-  /^(?:days?|months?|years?|hrs?|hours?|ms|s|v|mv|c|°c|db|mb|gb|bps|%|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|20\d{2}|\+\/-|±)$/i;
+  /^(?:days?|months?|years?|hrs?|hours?|ms|s|v|mv|c|°c|db|mb|gb|bps|pp|%|draft|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|20\d{2}|\+\/-|±)$/i;
 
 const MODAL_CONTEXT_RE =
   /^(?:shall|must|may|should|not|be|required|to|elect|notify|disclose|verify|repayable|including|excluding|liable)$/i;
@@ -120,9 +120,15 @@ const MODAL_CONTEXT_RE =
 const BRIDGE_TOKEN_RE = /^(?:be|to|of|and|or|\+\/-|±|dec|nov|jan|feb|mar|apr|may|jun|jul|aug|sep|oct)$/i;
 
 function trimPunct(text: string): string {
-  const s = text.replace(/^[,.;:]+|[,.;:]+$/g, "").trim();
+  let s = text.replace(/^[,.;:]+|[,.;:]+$/g, "").trim();
   if (s.startsWith("(") && s.endsWith(")")) {
     return s.slice(1, -1).trim();
+  }
+  // Strip unmatched trailing/leading parens left behind by single-token diffs inside "(DRAFT 1)".
+  if (s.endsWith(")") && !s.includes("(")) {
+    s = s.slice(0, -1).trim();
+  } else if (s.startsWith("(") && !s.includes(")")) {
+    s = s.slice(1).trim();
   }
   return s;
 }
@@ -222,10 +228,24 @@ export function diffTokens(textA: string, textB: string): TokenHunk[] {
         return undefined;
       }
 
+      const MONTH_RE = /^(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*$/i;
+      const DAY_RE = /^\d{1,2}$/;
+      const YEAR_RE = /^20\d{2}$/;
+
       const ctxRe = hasModal ? MODAL_CONTEXT_RE : UNIT_CONTEXT_RE;
       if (lo > 0 && ctxRe.test(tokens[lo - 1]!.normalized)) lo--;
       if (hi + 1 < tokens.length && ctxRe.test(tokens[hi + 1]!.normalized)) hi++;
       if (hasModal && hi + 1 < tokens.length && MODAL_CONTEXT_RE.test(tokens[hi + 1]!.normalized)) hi++;
+
+      // Expand full <DD> <Mon> <YYYY> date triples so month-only or day-only edits keep complete date context.
+      if (!hasModal) {
+        if (MONTH_RE.test(tokens[lo]!.normalized) && lo > 0 && DAY_RE.test(tokens[lo - 1]!.normalized)) {
+          lo--;
+        }
+        if (MONTH_RE.test(tokens[hi]!.normalized) && hi + 1 < tokens.length && YEAR_RE.test(tokens[hi + 1]!.normalized)) {
+          hi++;
+        }
+      }
       return [lo, hi];
     };
 
