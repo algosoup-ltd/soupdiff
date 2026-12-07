@@ -1,0 +1,104 @@
+[
+  {
+    "id": "msa-contract",
+    "title": "Master Supply Agreement",
+    "shortLabel": "Legal MSA (3p → 4p)",
+    "genre": "Corporate Legal Contract",
+    "subtitle": "Page-1 clause insertion reflows a 3-page MSA onto 4 pages, moves Clause 6.2 → 7.1 with a payment-term change, inserts a pricing row, edits £14.20 → £14.80, and negates a breach obligation.",
+    "fileNameA": "msa-contract-v1.pdf",
+    "fileNameB": "msa-contract-v2.pdf",
+    "highlights": [
+      "Reflow across 3→4 shifted pages (0 false positives)",
+      "14 repeating headers/footers suppressed",
+      "Clause 6.2 moved → 7.1 (30 → 90 days)",
+      "Bordered pricing table row + £14.20 → £14.80",
+      "shall → shall not HIGH negation"
+    ],
+    "bytesA": 11694,
+    "bytesB": 13246
+  },
+  {
+    "id": "sec-filing",
+    "title": "Form 10-Q Quarterly Filing",
+    "shortLabel": "2-Col 10-Q Filing (2p)",
+    "genre": "Two-Column Financial Filing",
+    "subtitle": "Multi-page two-column regulatory filing where a Column 1 insertion pushes text across columns & pages, splits hyphenated words, cuts guidance $48.2M → $44.9M, and softens a disclosure duty.",
+    "fileNameA": "sec-filing-v1.pdf",
+    "fileNameB": "sec-filing-v2.pdf",
+    "highlights": [
+      "XY-cut two-column reading order",
+      "Cross-column reflow + de-hyphenation",
+      "$48.2M → $44.9M & 14.5% → 11.8% margin",
+      "must disclose → may elect to disclose"
+    ],
+    "bytesA": 6921,
+    "bytesB": 7183
+  },
+  {
+    "id": "rate-card",
+    "title": "European Freight & SLA Rate Card",
+    "shortLabel": "Multi-Table Rate Card (2p)",
+    "genre": "Commercial Pricing Schedule",
+    "subtitle": "Multi-table commercial rate card with 2 new freight lanes inserted at the top, 1 deprecated add-on removed, quiet unit-rate bumps, SLA lowered 99.95% → 99.90%, and expiry pulled forward.",
+    "fileNameA": "rate-card-v1.pdf",
+    "fileNameB": "rate-card-v2.pdf",
+    "highlights": [
+      "2 inserted rows without cascading cell noise",
+      "£240.00 → £275.00 & £185.00 → £210.00",
+      "99.95% → 99.90% SLA & date change",
+      "Removed deprecated add-on row"
+    ],
+    "bytesA": 6172,
+    "bytesB": 6394
+  },
+  {
+    "id": "tech-spec",
+    "title": "XG-400 Edge Gateway Datasheet",
+    "shortLabel": "Hardware Spec (2p)",
+    "genre": "Engineering Specification",
+    "subtitle": "Technical hardware specification with revision headers (Rev 2.1 → 2.2), parameter tolerance tables (ms, V, °C), moved thermal failsafe section, and a weakened firmware signing requirement.",
+    "fileNameA": "tech-spec-v1.pdf",
+    "fileNameB": "tech-spec-v2.pdf",
+    "highlights": [
+      "Revision headers suppressed cleanly",
+      "120 ms → 250 ms & 3.3 V ± 5% → ± 2%",
+      "Moved §4.2 → §5.1 (85 °C → 75 °C)",
+      "must verify → should verify HIGH modal"
+    ],
+    "bytesA": 5289,
+    "bytesB": 5286
+  },
+  {
+    "id": "offer-letter",
+    "title": "Executive Offer Letter",
+    "shortLabel": "1-Page Offer Letter (1p)",
+    "genre": "Single-Page Letterhead",
+    "subtitle": "Clean single-page executive offer letter proving top/bottom letterhead body lines are never stripped on 1-page docs while escalating salary, bonus, vesting, and clawback changes.",
+    "fileNameA": "offer-letter-v1.pdf",
+    "fileNameB": "offer-letter-v2.pdf",
+    "highlights": [
+      "1-page guard preserves top & bottom text",
+      "£115,000 → £128,000 & 15% → 20% bonus",
+      "4 years → 3 years & 12 → 6 month cliff",
+      "shall be repayable → shall not be repayable"
+    ],
+    "bytesA": 2241,
+    "bytesB": 2243
+  },
+  {
+    "id": "scanned-exhibit",
+    "title": "Scanned Compliance Certificate (Guard)",
+    "shortLabel": "Scanned Exhibit (V2 Guard)",
+    "genre": "Image-Only Scanned PDF",
+    "subtitle": "Photocopied image-only PDF with zero embedded text layer — demonstrates soupdiff's honest V2 readability guard refusing to report a false '0 changes'.",
+    "fileNameA": "scanned-exhibit-v1.pdf",
+    "fileNameB": "scanned-exhibit-v2.pdf",
+    "highlights": [
+      "Zero text layer detected on Pages 1–2",
+      "Explicit SCANNED_LOW_TEXT_LAYER status",
+      "Never lies '0 changes'"
+    ],
+    "bytesA": 1455,
+    "bytesB": 1455
+  }
+]

@@ -1,0 +1,236 @@
+/* soupdiff viewer tokens — matched to algosoup.ai Paper / Ink monochrome design language */
+.sd-root {
+  --sd-font-sans: "IBM Plex Sans", system-ui, -apple-system, sans-serif;
+  --sd-font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --sd-paper: #f7f6f2;
+  --sd-paper-mute: #edebe4;
+  --sd-surface: #ffffff;
+  --sd-stage: #eae7df;
+  --sd-ink: #0f0f0f;
+  --sd-ink-soft: #262626;
+  --sd-quiet: rgba(15, 15, 15, 0.58);
+  --sd-hairline: rgba(15, 15, 15, 0.11);
+  --sd-hairline-strong: rgba(15, 15, 15, 0.22);
+  --sd-dot: rgba(15, 15, 15, 0.12);
+  --sd-shadow: 0 1px 2px rgba(15, 15, 15, 0.06), 0 8px 24px rgba(15, 15, 15, 0.05);
+
+  /* Strict semantic diff signal colours (never used for generic chrome) */
+  --sd-high: #b45309;
+  --sd-high-bg: rgba(217, 119, 6, 0.13);
+  --sd-high-border: rgba(180, 83, 9, 0.45);
+
+  --sd-add: #047857;
+  --sd-add-bg: rgba(5, 150, 105, 0.13);
+  --sd-add-border: rgba(4, 120, 87, 0.45);
+
+  --sd-del: #b91c1c;
+  --sd-del-bg: rgba(220, 38, 38, 0.13);
+  --sd-del-border: rgba(185, 28, 28, 0.45);
+
+  --sd-move: #4338ca;
+  --sd-move-bg: rgba(79, 70, 229, 0.12);
+  --sd-move-border: rgba(67, 56, 202, 0.42);
+
+  font-family: var(--sd-font-sans);
+  font-feature-settings: "ss01", "cv11";
+  background-color: var(--sd-paper);
+  color: var(--sd-ink);
+  -webkit-font-smoothing: antialiased;
+}
+
+.sd-root[data-theme="ink"] {
+  --sd-paper: #0f0f0f;
+  --sd-paper-mute: #171717;
+  --sd-surface: #1b1b1b;
+  --sd-stage: #131313;
+  --sd-ink: #f7f6f2;
+  --sd-ink-soft: #e2e0d8;
+  --sd-quiet: rgba(247, 246, 242, 0.58);
+  --sd-hairline: rgba(247, 246, 242, 0.12);
+  --sd-hairline-strong: rgba(247, 246, 242, 0.24);
+  --sd-dot: rgba(247, 246, 242, 0.11);
+  --sd-shadow: 0 2px 6px rgba(0, 0, 0, 0.4), 0 12px 28px rgba(0, 0, 0, 0.35);
+
+  --sd-high: #fbbf24;
+  --sd-high-bg: rgba(251, 191, 36, 0.16);
+  --sd-high-border: rgba(251, 191, 36, 0.55);
+
+  --sd-add: #34d399;
+  --sd-add-bg: rgba(52, 211, 153, 0.16);
+  --sd-add-border: rgba(52, 211, 153, 0.52);
+
+  --sd-del: #f87171;
+  --sd-del-bg: rgba(248, 113, 113, 0.17);
+  --sd-del-border: rgba(248, 113, 113, 0.55);
+
+  --sd-move: #818cf8;
+  --sd-move-bg: rgba(129, 140, 248, 0.18);
+  --sd-move-border: rgba(129, 140, 248, 0.55);
+}
+
+.sd-mono {
+  font-family: var(--sd-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.sd-dot-grid {
+  background-color: var(--sd-stage);
+  background-image: radial-gradient(var(--sd-dot) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+
+/* Workbench grid: crisp dual PDF panes + findings rail, collapses cleanly below 1120px */
+.sd-workbench-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 360px;
+  min-height: 0;
+  flex: 1;
+}
+
+@media (max-width: 1180px) {
+  .sd-workbench-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 310px;
+  }
+}
+
+@media (max-width: 960px) {
+  .sd-workbench-grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto auto;
+  }
+}
+
+.sd-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-right: 1px solid var(--sd-hairline);
+}
+
+.sd-pane:last-child {
+  border-right: none;
+}
+
+.sd-pane-scroll {
+  position: relative;
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 20px 18px 40px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+}
+
+.sd-page-card {
+  position: relative;
+  background: #ffffff;
+  border: 1px solid var(--sd-hairline-strong);
+  box-shadow: var(--sd-shadow);
+  line-height: 0;
+  max-width: 100%;
+}
+
+.sd-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-family: var(--sd-font-sans);
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 6px 12px;
+  border-radius: 9999px;
+  border: 1px solid var(--sd-hairline-strong);
+  background: var(--sd-surface);
+  color: var(--sd-ink);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+    border-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+    color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.sd-btn:hover {
+  background: var(--sd-paper-mute);
+  border-color: var(--sd-ink);
+}
+
+.sd-btn-active {
+  background: var(--sd-ink);
+  color: var(--sd-paper);
+  border-color: var(--sd-ink);
+}
+
+.sd-btn-active:hover {
+  background: var(--sd-ink-soft);
+  color: var(--sd-paper);
+}
+
+.sd-finding-card {
+  width: 100%;
+  text-align: left;
+  padding: 12px 14px;
+  border: none;
+  border-bottom: 1px solid var(--sd-hairline);
+  background: transparent;
+  color: var(--sd-ink);
+  cursor: pointer;
+  transition: background-color 140ms ease-out;
+}
+
+.sd-finding-card:hover {
+  background: var(--sd-paper-mute);
+}
+
+.sd-finding-card[data-selected="true"] {
+  background: var(--sd-paper-mute);
+  box-shadow: inset 3px 0 0 var(--sd-ink);
+}
+
+.sd-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-family: var(--sd-font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  border: 1px solid transparent;
+}
+
+.sd-badge-high {
+  color: var(--sd-high);
+  background: var(--sd-high-bg);
+  border-color: var(--sd-high-border);
+}
+
+.sd-badge-add {
+  color: var(--sd-add);
+  background: var(--sd-add-bg);
+  border-color: var(--sd-add-border);
+}
+
+.sd-badge-del {
+  color: var(--sd-del);
+  background: var(--sd-del-bg);
+  border-color: var(--sd-del-border);
+}
+
+.sd-badge-move {
+  color: var(--sd-move);
+  background: var(--sd-move-bg);
+  border-color: var(--sd-move-border);
+}
+
+.sd-badge-neutral {
+  color: var(--sd-quiet);
+  background: var(--sd-paper-mute);
+  border-color: var(--sd-hairline);
+}

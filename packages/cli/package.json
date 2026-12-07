@@ -1,0 +1,25 @@
+{
+  "name": "@algosoup/soupdiff-cli",
+  "version": "0.1.0",
+  "description": "CLI and MCP server for soupdiff reflow-aware PDF comparison",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "soupdiff": "./dist/bin.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && chmod +x dist/bin.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@algosoup/soupdiff": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "zod": "^3.24.4"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.3",
+    "pdf-lib": "^1.17.1",
+    "vitest": "^3.1.3"
+  }
+}

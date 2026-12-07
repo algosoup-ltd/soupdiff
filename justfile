@@ -1,0 +1,28 @@
+set shell := ["bash", "-euo", "pipefail", "-c"]
+
+# Build all packages and the labs demo
+build:
+  pnpm build
+
+# Run core + CLI + MCP test suites
+test:
+  pnpm test
+
+# Regenerate the 5 deterministic real-PDF demo pairs into apps/labs-demo/public/samples
+samples:
+  pnpm generate:samples
+
+# Typecheck every workspace package
+typecheck:
+  pnpm typecheck
+
+# Full verification gate: generate samples, build all packages, typecheck, test
+verify: samples build typecheck test
+
+# Start the self-contained labs.algosoup.ai/soupdiff preview server
+dev port="4173":
+  pnpm --filter @algosoup/soupdiff-labs-demo dev -- --port {{port}} --strictPort
+
+# Run the CLI against two PDF files
+cli fileA fileB *args:
+  node packages/cli/dist/bin.js "{{fileA}}" "{{fileB}}" {{args}}

@@ -1,0 +1,36 @@
+{
+  "name": "@algosoup/soupdiff",
+  "version": "0.1.0",
+  "description": "Zero-upload, reflow-aware PDF & contract redline engine",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./types": {
+      "types": "./dist/types/index.d.ts",
+      "import": "./dist/types/index.js"
+    },
+    "./worker": {
+      "types": "./dist/worker/compareWorker.d.ts",
+      "import": "./dist/worker/compareWorker.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "generate:samples": "tsx test/fixtures/generateDemoSamples.ts"
+  },
+  "dependencies": {
+    "pdfjs-dist": "^4.10.38"
+  },
+  "devDependencies": {
+    "pdf-lib": "^1.17.1",
+    "vitest": "^3.1.3"
+  }
+}
