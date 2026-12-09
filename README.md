@@ -19,35 +19,12 @@ Pixel-based PDF differs (`diff-pdf`) paint all downstream pages solid red when t
 
 ---
 
-## 7-Engine Open-Source Benchmark (321 Edits · 24 Archetypes · 4 PDF Producers)
+## Verification & Benchmarks (v1.0 In Progress)
 
-Evaluated locally across **24 archetypes**, **321 ground-truth mutations (`250` HIGH-risk)**, **391 PDF pages** (`1p → 100p`), and **4 independent PDF producers** (`pdf-lib`, Headless Chrome Skia, LibreOffice Writer, PyMuPDF Story). Full methodology and 24-archetype breakdown live in [`benchmarks/WHITEPAPER.md`](benchmarks/WHITEPAPER.md); reproduce via `just bench-whitepaper` (see [`benchmarks/README.md`](benchmarks/README.md)).
+`soupdiff` ships deterministic regression suites covering reflow, multi-column layouts, bordered/borderless/split tables, clause renumbering cascades, embedded visual SSIM, CLI/MCP parity, and Redline PDF round-trips (`just verify`).
 
-| Engine (Stars · License) | Precision | Recall | F1 | Noise Ratio | HIGH Triaged | `≥90%` Archetypes | Scan Guard | Total Time (391p) | 100p Runtime | Browser? |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| **`soupdiff` (Ours · Apache-2.0)** | **100.0%** | **100.0%** | **100.0%** | **1.00×** | **250 / 250** | **23 / 23** | **PASS** | **871 ms** (`449 p/s`) | **390 ms** | **Yes** |
-| `mli55/pdfdelta` (50★ · MIT) | 76.1% | 95.0% | 84.5% | 1.17× | 0 / 250 | 15 / 23 | FAIL (0) | 14,289 ms (`16.4×`) | 11,369 ms | No |
-| `JoshData/pdf-diff` (530★ · CC0) | 38.9% | 90.0% | 54.4% | 2.21× | 0 / 250 | 6 / 23 | FAIL (0) | 4,726 ms (`5.4×`) | 2,460 ms | No |
-| `ssibb/PDF-Diff-Viewer` (67★ · GPL-3.0) | 38.0% | 93.5% | 54.0% | 2.38× | 0 / 250 | 12 / 23 | FAIL (0) | 3,030 ms (`3.5×`) | 1,464 ms | No |
-| `kdyy88/diff` (100★ · GPL-2.0) | 35.7% | 89.7% | 51.1% | 2.41× | 0 / 250 | 5 / 23 | FAIL (0) | 36,825 ms (`42.3×`) | 19,582 ms | No |
-| `jamesmontemagno/pdf-diff` (93★ · MIT) | 2.3% | 49.2% | 4.4% | 21.08× | 0 / 250 | 1 / 23 | FAIL (0) | 1,038 ms (`1.2×`) | 505 ms | **Yes** |
-| `vslavik/diff-pdf` (4.4k★ · GPL-2.0)* | 27.8%* | 100.0%* | 43.5%* | N/A | N/A | 19 / 23* | **PASS** | 39,043 ms (`44.8×`) | 21,031 ms | No |
-
-### Real Public Third-Party PDF Torture Suite (4 Iconic Wild Producers · 177 Pages · 27 Edits)
-
-Evaluated head-to-head on four untouched public third-party PDFs from completely different legacy and modern producers (**IETF HTTP/3 RFC 9114** `57p` `xml2rfc/cairo`, **Bitcoin Whitepaper** `9p` `OpenOffice 2.4`, **US IRS Form W-9** `6p` `Adobe Designer 6.5`, and **arXiv `"Attention Is All You Need"`** `15p` `pdfTeX/LaTeX`):
-
-| Engine | IETF RFC 9114 (57p) | Bitcoin (9p) | IRS W-9 (6p) | arXiv LaTeX (15p) | Overall F1 | TP / FP / FN | HIGH Triaged | Ident FPs | Total Time |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **`soupdiff` (Ours · Apache-2.0)** | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **100.0%** | **27 / 0 / 0** | **22 / 22** | **0** | **1,556 ms** |
-| `JoshData/pdf-diff` (Py/Poppler) | 66.7% | 100.0% | 85.7% | 100.0% | **86.2%** | 25 / 6 / 2 | 0 / 22 | 0 | 1,488 ms |
-| `kdyy88/diff` (Py/PyMuPDF) | 57.1% | 76.9% | 92.3% | 93.3% | **77.4%** | 24 / 11 / 3 | 0 / 22 | 0 | 17,955 ms |
-| `vslavik/diff-pdf` (C++/Cairo)* | 24.6%* | 75.0%* | 66.7%* | 54.5%* | **40.4%*** | 22p / 63p / 2p | N/A | **4p** | 14,056 ms |
-| `ssibb/PDF-Diff-Viewer` (Py) | 41.7% | 62.5% | 0.0% | 35.3% | **34.7%** | 13 / 35 / 14 | 0 / 22 | 0 | 1,206 ms |
-| `mli55/pdfdelta` (Py/PyMuPDF) | 31.3% | 38.1% | 0.0% | 7.4% | **19.0%** | 10 / 68 / 17 | 0 / 22 | 0 | 1,365 ms |
-| `jamesmontemagno/pdf-diff` (TS) | 0.2% | 1.6% | 0.0% | 0.2% | **0.3%** | 10 / 5,875 / 17 | 0 / 22 | 0 | 1,901 ms |
-
-*\*`vslavik/diff-pdf` emits visual raster diff PDFs only (zero structured findings) and is scored at Page Level (`flaggedPages` vs exact mutated `v2` pages; paints `100/100` pages red on a Page-1 insertion).*
+> [!NOTE]
+> The earlier `v0.1.0` comparative leaderboard against other open-source engines was withdrawn after an independent adversarial verification audit identified scorer leniency (missing direction/page/box assertions) and synthetic redaction stream artifacts in the `public_wild` suite. It is being replaced in `v1.0` by **`soupdiff-bench`** — a held-out, independently verifiable benchmark over real versioned public documents (IETF Internet-Drafts, arXiv `v1 → v2`, RedlineBench baked contracts, statutory bills, and `.pptx` decks) with strict 1-to-1 directional + spatial scoring. See [`benchmarks/WHITEPAPER.md`](benchmarks/WHITEPAPER.md) for the archived `v0.1` dev-corpus record.
 
 ---
 
