@@ -198,8 +198,15 @@ const MODAL_CONTEXT_RE =
 
 const BRIDGE_TOKEN_RE = /^(?:be|to|of|and|or|\+\/-|±|dec|nov|jan|feb|mar|apr|may|jun|jul|aug|sep|oct)$/i;
 
+const ACCOUNTING_NEG_RE = /^\(\s*[£$€¥]?\s*\d[\d,.]*[kmbKMB%]?\s*\)$/;
+
 function trimPunct(text: string): string {
   let s = text.replace(/^[,.;:]+|[,.;:]+$/g, "").trim();
+  // Preserve accounting negative parentheses like "($100)" or "(12.5%)" so SemanticEscalator
+  // computes the signed numeric delta (-100 -> +100 = +200) accurately.
+  if (ACCOUNTING_NEG_RE.test(s)) {
+    return s;
+  }
   if (s.startsWith("(") && s.endsWith(")")) {
     return s.slice(1, -1).trim();
   }

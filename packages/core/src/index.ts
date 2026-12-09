@@ -129,10 +129,10 @@ function hashGeometry(geom: DocumentGeometry): string {
   return sha256Hex(fingerprint);
 }
 
-function applyPolicyFilters(
+export function applyPolicyFilters(
   findings: Omit<RedlineFinding, "id" | "displayIndex">[],
-  pagesA: DocumentGeometry["pages"],
-  pagesB: DocumentGeometry["pages"],
+  pagesA: Array<{ pageIndex: number; width: number; height: number }>,
+  pagesB: Array<{ pageIndex: number; width: number; height: number }>,
   policy?: ComparisonPolicy,
 ): Omit<RedlineFinding, "id" | "displayIndex">[] {
   if (!policy) return findings;
@@ -379,8 +379,30 @@ export function compareDocumentGeometries(
         : "OK";
 
   reportProgress?.("diffing_tokens", 0.92);
+  // Astra #4: When one side has unreadable/scanned pages, do NOT manufacture fake INSERT/DELETE
+  // findings from the corresponding page numbers of the opposite readable side.
+  const unreadablePagesOneBasedA = new Set(preCovA.unreadablePageIndices.map((i) => i + 1));
+  const unreadablePagesOneBasedB = new Set(preCovB.unreadablePageIndices.map((i) => i + 1));
+  const allUnfiltered = [...tableFindings, ...paraFindings, ...visualResult.findings, ...marginFindings].filter(
+    (f) => {
+      if (f.operation === "DELETE" && f.boxesB.length === 0 && unreadablePagesOneBasedB.size > 0) {
+        const srcPages = f.boxesA.map((b) => b.page);
+        if (srcPages.length > 0 && srcPages.every((p) => unreadablePagesOneBasedB.has(p))) {
+          return false;
+        }
+      }
+      if (f.operation === "INSERT" && f.boxesA.length === 0 && unreadablePagesOneBasedA.size > 0) {
+        const dstPages = f.boxesB.map((b) => b.page);
+        if (dstPages.length > 0 && dstPages.every((p) => unreadablePagesOneBasedA.has(p))) {
+          return false;
+        }
+      }
+      return true;
+    },
+  );
+
   const rawCombined = applyPolicyFilters(
-    [...tableFindings, ...paraFindings, ...visualResult.findings, ...marginFindings],
+    allUnfiltered,
     geomA.pages,
     geomB.pages,
     options.policy,

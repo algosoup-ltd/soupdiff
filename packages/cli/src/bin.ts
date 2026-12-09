@@ -332,6 +332,12 @@ async function main(): Promise<void> {
 
   // Batch directory comparison mode
   if (statA.isDirectory() && statB.isDirectory()) {
+    // Astra #12: Refuse single-pair --review sidecar in batch directory mode.
+    if (reviewSidecar) {
+      process.stderr.write("Error: --review sidecar applies to a single document pair and cannot be used in batch directory mode.\n");
+      process.exitCode = 64;
+      return;
+    }
     const [filesA, filesB] = await Promise.all([
       walkSupportedFiles(resolvedA),
       walkSupportedFiles(resolvedB),
@@ -424,28 +430,47 @@ async function main(): Promise<void> {
       }
     }
 
+    // Astra #16: Use process.exitCode instead of immediate process.exit() so large piped JSON flushes completely.
     if (batchPayload.summary.erroredCount > 0 || batchPayload.summary.partialOrUnreadableCount > 0) {
-      process.exit(2);
+      process.exitCode = 2;
+      return;
     }
     if (cli.failOnHigh) {
-      process.exit(batchPayload.summary.totalHighRisk > 0 ? 1 : 0);
+      process.exitCode = batchPayload.summary.totalHighRisk > 0 ? 1 : 0;
+      return;
     }
-    process.exit(
+    process.exitCode =
       batchPayload.summary.totalFindings > 0 || addedFiles.length > 0 || removedFiles.length > 0
         ? 1
-        : 0,
-    );
+        : 0;
+    return;
   }
 
   if (statA.isDirectory() !== statB.isDirectory()) {
     process.stderr.write("Error: both inputs must be files or both must be directories.\n");
-    process.exit(64);
+    process.exitCode = 64;
+    return;
   }
 
   // Single-pair comparison mode
   const [bufA, bufB] = await Promise.all([readFile(resolvedA), readFile(resolvedB)]);
   const bytesB = new Uint8Array(bufB);
   const report = await compareDocuments(new Uint8Array(bufA), bytesB, compareOpts);
+
+  // Astra #12: Strictly validate review sidecar schemaVersion + BOTH document hashes before use!
+  if (reviewSidecar) {
+    if (
+      reviewSidecar.schemaVersion !== "1.0" ||
+      reviewSidecar.docAHash !== report.docAHash ||
+      reviewSidecar.docBHash !== report.docBHash
+    ) {
+      process.stderr.write(
+        "Error: --review sidecar schemaVersion or docAHash/docBHash does not match the compared documents. Refusing to stamp mismatched review approvals.\n",
+      );
+      process.exitCode = 64;
+      return;
+    }
+  }
 
   if (cli.outPdfPath && (report.status === "OK" || report.status === "PARTIAL") && report.formatB === "pdf") {
     const redlineBytes = await exportRedlinePdf(bytesB, report, {
@@ -474,12 +499,14 @@ async function main(): Promise<void> {
   }
 
   if (report.status !== "OK") {
-    process.exit(2);
+    process.exitCode = 2;
+    return;
   }
   if (cli.failOnHigh) {
-    process.exit(report.summary.highRiskChanges > 0 ? 1 : 0);
+    process.exitCode = report.summary.highRiskChanges > 0 ? 1 : 0;
+    return;
   }
-  process.exit(report.findings.length > 0 ? 1 : 0);
+  process.exitCode = report.findings.length > 0 ? 1 : 0;
 }
 
 main().catch((err) => {

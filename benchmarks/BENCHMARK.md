@@ -1,6 +1,6 @@
 # `soupdiff-bench` v1.0 — Verified Benchmark Report
 
-> Generated mechanically from `benchmarks/bench-v1/runBenchV1.ts` on 2026-12-09. Peak Node RSS: **792 MB**. LibreOffice headless typesetting: **enabled**.
+> Generated mechanically from `benchmarks/bench-v1/runBenchV1.ts` on 2026-12-09. Peak Node RSS: **809 MB**. LibreOffice headless typesetting: **enabled**.
 
 ## Summary Metrics (Strict 1-to-1 Directional + Page-Localised Scorer)
 
@@ -34,13 +34,13 @@
 
 | Public PDF (Untouched Upstream) | Pages | SHA-256 Prefix | Status | Identity Findings | Warm Median | Warm p95 |
 |---|---:|---|---|---:|---:|---:|
-| `ietf-rfc9114.pdf` | 57 | `ecc538dc3d8e9cb3` | `OK` | 0 | 368 ms | 393 ms |
-| `bitcoin-whitepaper.pdf` | 9 | `b1674191a88ec5cd` | `OK` | 0 | 59 ms | 61 ms |
-| `irs-fw9.pdf` | 6 | `2d420cbb4123dcf1` | `OK` | 0 | 55 ms | 61 ms |
-| `arxiv-1706.03762-v1.pdf` | 15 | `0a9bff1be3575cf9` | `OK` | 0 | 495 ms | 498 ms |
+| `ietf-rfc9114.pdf` | 57 | `ecc538dc3d8e9cb3` | `OK` | 0 | 356 ms | 370 ms |
+| `bitcoin-whitepaper.pdf` | 9 | `b1674191a88ec5cd` | `OK` | 0 | 60 ms | 64 ms |
+| `irs-fw9.pdf` | 6 | `2d420cbb4123dcf1` | `OK` | 0 | 54 ms | 57 ms |
+| `arxiv-1706.03762-v1.pdf` | 15 | `0a9bff1be3575cf9` | `OK` | 0 | 477 ms | 501 ms |
 
 ## Authentic Human Revision (`arXiv:1706.03762 v1 → v2`, Unmodified LaTeX PDFs)
 
-- **Pages:** 15p → 16p · **Status:** `OK` · **Findings:** 188 (73 HIGH)
-- **Timings (1 cold + 5 warm):** Cold 587 ms · Warm Median **567 ms** · Warm p95 591 ms
+- **Pages:** 15p → 16p · **Status:** `OK` · **Findings:** 191 (73 HIGH)
+- **Timings (1 cold + 5 warm):** Cold 548 ms · Warm Median **551 ms** · Warm p95 565 ms
 

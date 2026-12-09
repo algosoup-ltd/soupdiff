@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  detectDocumentFormat,
   exportRedlinePdf,
   type PdfRedlineReport,
   type RedlineFinding,
@@ -10,6 +11,7 @@ import {
   DiffConnectorsOverlay,
   type PaneGeometryAccess,
 } from "./DiffConnectorsOverlay.js";
+import { DocxStructuredPane } from "./DocxStructuredPane.js";
 import { FindingsSidebar } from "./FindingsSidebar.js";
 import { PdfCanvasPane, type LayoutMode, type ViewMode } from "./PdfCanvasPane.js";
 import { runLocalBrowserOcr } from "./runLocalBrowserOcr.js";
@@ -109,8 +111,10 @@ export function SoupDiffWorkbench({
   const ocrRunIdRef = useRef(0);
 
   const effectiveReport = controlledReport ?? ocrReport ?? diff.report;
-  const isPptxMode =
-    effectiveReport?.formatA === "pptx" && effectiveReport?.formatB === "pptx" && pdfA && pdfB;
+  // Astra #18: Bind format dispatch directly to current input bytes rather than stale report state.
+  const liveFormatA = useMemo(() => (pdfA ? detectDocumentFormat(pdfA) : null), [pdfA]);
+  const liveFormatB = useMemo(() => (pdfB ? detectDocumentFormat(pdfB) : null), [pdfB]);
+  const isPptxMode = liveFormatA === "pptx" && liveFormatB === "pptx" && Boolean(pdfA && pdfB);
 
   const [viewMode, setViewMode] = useState<ViewMode>("reflow");
   const [layoutMode, setLayoutMode] = useState<LayoutMode>(() =>
@@ -408,7 +412,7 @@ export function SoupDiffWorkbench({
           className="sd-dual-stage"
           data-layout={isPptxMode ? "pptx" : viewMode === "reflow" ? layoutMode : "side-by-side"}
         >
-          {isPptxMode ? (
+          {isPptxMode && pdfA && pdfB && effectiveReport ? (
             <SlideDeckDiffPane
               pptxA={pdfA}
               pptxB={pdfB}
@@ -420,57 +424,82 @@ export function SoupDiffWorkbench({
             />
           ) : (
             <>
-              {(layoutMode === "side-by-side" || viewMode === "pixel") && (
+              {(layoutMode === "side-by-side" || viewMode === "pixel" || liveFormatA === "docx") &&
+                (liveFormatA === "docx" && pdfA ? (
+                  <DocxStructuredPane
+                    side="A"
+                    label="v1"
+                    fileName={fileNameA}
+                    docxBytes={pdfA}
+                    report={effectiveReport}
+                  />
+                ) : (
+                  <PdfCanvasPane
+                    side="A"
+                    label="v1"
+                    fileName={fileNameA}
+                    pdfBytes={pdfA}
+                    counterpartBytes={liveFormatB === "pdf" ? pdfB : null}
+                    report={effectiveReport}
+                    viewMode={viewMode}
+                    zoom={zoom}
+                    selectedFindingId={selectedFindingId}
+                    hoveredFindingId={hoveredFindingId}
+                    onSelectFinding={handleSelectById}
+                    onHoverFinding={setHoveredFindingId}
+                    scrollTarget={scrollTargetA}
+                    geometryRef={paneARef}
+                    onPaneScroll={handlePaneScroll}
+                    onLayoutReady={bumpRedraw}
+                  />
+                ))}
+              {liveFormatB === "docx" && pdfB ? (
+                <DocxStructuredPane
+                  side="B"
+                  label="v2"
+                  fileName={fileNameB}
+                  docxBytes={pdfB}
+                  report={effectiveReport}
+                />
+              ) : (
                 <PdfCanvasPane
-                  side="A"
-                  label="v1"
-                  fileName={fileNameA}
-                  pdfBytes={pdfA}
-                  counterpartBytes={pdfB}
+                  side="B"
+                  label={layoutMode === "unified" && viewMode === "reflow" && liveFormatA === "pdf" ? "UNIFIED" : "v2"}
+                  fileName={
+                    layoutMode === "unified" && viewMode === "reflow" && liveFormatA === "pdf"
+                      ? `${fileNameB} (redlined vs ${fileNameA})`
+                      : fileNameB
+                  }
+                  pdfBytes={pdfB}
+                  counterpartBytes={liveFormatA === "pdf" ? pdfA : null}
                   report={effectiveReport}
                   viewMode={viewMode}
+                  unifiedMode={layoutMode === "unified" && viewMode === "reflow" && liveFormatA === "pdf"}
                   zoom={zoom}
                   selectedFindingId={selectedFindingId}
                   hoveredFindingId={hoveredFindingId}
                   onSelectFinding={handleSelectById}
                   onHoverFinding={setHoveredFindingId}
-                  scrollTarget={scrollTargetA}
-                  geometryRef={paneARef}
+                  scrollTarget={scrollTargetB}
+                  onPixelStats={handlePixelStats}
+                  geometryRef={paneBRef}
                   onPaneScroll={handlePaneScroll}
                   onLayoutReady={bumpRedraw}
                 />
               )}
-              <PdfCanvasPane
-                side="B"
-                label={layoutMode === "unified" && viewMode === "reflow" ? "UNIFIED" : "v2"}
-                fileName={
-                  layoutMode === "unified" && viewMode === "reflow"
-                    ? `${fileNameB} (redlined vs ${fileNameA})`
-                    : fileNameB
-                }
-                pdfBytes={pdfB}
-                counterpartBytes={pdfA}
-                report={effectiveReport}
-                viewMode={viewMode}
-                unifiedMode={layoutMode === "unified" && viewMode === "reflow"}
-                zoom={zoom}
-                selectedFindingId={selectedFindingId}
-                hoveredFindingId={hoveredFindingId}
-                onSelectFinding={handleSelectById}
-                onHoverFinding={setHoveredFindingId}
-                scrollTarget={scrollTargetB}
-                onPixelStats={handlePixelStats}
-                geometryRef={paneBRef}
-                onPaneScroll={handlePaneScroll}
-                onLayoutReady={bumpRedraw}
-              />
 
               <DiffConnectorsOverlay
                 stageRef={stageRef}
                 paneA={paneAAccess}
                 paneB={paneBAccess}
                 report={effectiveReport}
-                visible={showConnectors && viewMode === "reflow" && layoutMode === "side-by-side"}
+                visible={
+                  showConnectors &&
+                  viewMode === "reflow" &&
+                  layoutMode === "side-by-side" &&
+                  liveFormatA === "pdf" &&
+                  liveFormatB === "pdf"
+                }
                 selectedFindingId={selectedFindingId}
                 hoveredFindingId={hoveredFindingId}
                 redrawTick={redrawTick}

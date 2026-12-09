@@ -1,8 +1,8 @@
 {
   "schemaVersion": "1.0",
-  "generatedAt": "2026-12-09T21:00:03.842Z",
+  "generatedAt": "2026-12-09T21:11:36.034Z",
   "libreOfficeAvailable": true,
-  "peakRssMb": 792,
+  "peakRssMb": 809,
   "aggregate": {
     "docsEvaluated": 12,
     "tp": 17,
@@ -38,8 +38,8 @@
       "file": "ietf-rfc9114.pdf",
       "pages": 57,
       "sha256": "ecc538dc3d8e9cb3",
-      "medianMs": 368,
-      "p95Ms": 393,
+      "medianMs": 356,
+      "p95Ms": 370,
       "findings": 0,
       "status": "OK"
     },
@@ -48,8 +48,8 @@
       "file": "bitcoin-whitepaper.pdf",
       "pages": 9,
       "sha256": "b1674191a88ec5cd",
-      "medianMs": 59,
-      "p95Ms": 61,
+      "medianMs": 60,
+      "p95Ms": 64,
       "findings": 0,
       "status": "OK"
     },
@@ -58,8 +58,8 @@
       "file": "irs-fw9.pdf",
       "pages": 6,
       "sha256": "2d420cbb4123dcf1",
-      "medianMs": 55,
-      "p95Ms": 61,
+      "medianMs": 54,
+      "p95Ms": 57,
       "findings": 0,
       "status": "OK"
     },
@@ -68,8 +68,8 @@
       "file": "arxiv-1706.03762-v1.pdf",
       "pages": 15,
       "sha256": "0a9bff1be3575cf9",
-      "medianMs": 495,
-      "p95Ms": 498,
+      "medianMs": 477,
+      "p95Ms": 501,
       "findings": 0,
       "status": "OK"
     }
@@ -80,11 +80,11 @@
     "status": "OK",
     "pagesA": 15,
     "pagesB": 16,
-    "findings": 188,
+    "findings": 191,
     "highRisk": 73,
-    "coldMs": 587,
-    "warmMedianMs": 567,
-    "warmP95Ms": 591
+    "coldMs": 548,
+    "warmMedianMs": 551,
+    "warmP95Ms": 565
   },
   "perDoc": [
     {

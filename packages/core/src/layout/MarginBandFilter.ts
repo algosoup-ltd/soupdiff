@@ -221,8 +221,8 @@ export function filterRepeatingMargins(
 
 /**
  * Compares suppressed repeating margin bands between A and B so benign page-number/draft
- * counters remain quiet, while substantive repeated-banner edits (e.g. "Cap: $10,000" -> "$50,000"
- * or a changed effective date) surface as explicit `MARGIN` findings instead of disappearing.
+ * counters remain quiet, while substantive repeated-banner edits (including cross-signature
+ * currency swaps like USD -> EUR and single-page outlier cap edits) surface as `MARGIN` findings.
  */
 export function diffSuppressedMargins(
   recordsA: SuppressedMarginRecord[],
@@ -230,42 +230,76 @@ export function diffSuppressedMargins(
   policy?: ComparisonPolicy,
 ): Omit<RedlineFinding, "id" | "displayIndex">[] {
   const findings: Omit<RedlineFinding, "id" | "displayIndex">[] = [];
-  const mapB = new Map<string, SuppressedMarginRecord>();
-  for (const r of recordsB) {
-    mapB.set(`${r.band}:${r.signature}`, r);
-  }
+  const matchedBIdx = new Set<number>();
+
+  const cleanValues = (rec: SuppressedMarginRecord): string[] => [
+    ...new Set(
+      rec.rawTexts
+        .map(stripPaginationTokens)
+        .filter((s) => s.length > 0 && !PURE_PAGE_NUMBER_SIG_RE.test(marginSignature(s))),
+    ),
+  ];
+
+  const isBenignPaginationOnly = (valA: string, valB: string): boolean =>
+    BENIGN_PAGINATION_OR_REV_RE.test(valA) &&
+    BENIGN_PAGINATION_OR_REV_RE.test(valB) &&
+    valA.replace(/\d+/g, "#") === valB.replace(/\d+/g, "#");
 
   for (const rA of recordsA) {
     if (PURE_PAGE_NUMBER_SIG_RE.test(rA.signature)) continue;
-    const rB = mapB.get(`${rA.band}:${rA.signature}`);
-    if (!rB) continue;
+    const valsA = cleanValues(rA);
+    if (valsA.length === 0) continue;
 
-    // Extract the constant substantive text of the repeating banner (after removing page/rev numbers).
-    const strippedA = [
-      ...new Set(rA.rawTexts.map(stripPaginationTokens).filter((s) => s.length > 0)),
-    ];
-    const strippedB = [
-      ...new Set(rB.rawTexts.map(stripPaginationTokens).filter((s) => s.length > 0)),
-    ];
+    // Pair by exact signature first, else by band + vertical proximity (catches USD -> EUR banner swaps!).
+    let bestBIdx = recordsB.findIndex(
+      (rB, idx) => !matchedBIdx.has(idx) && rB.band === rA.band && rB.signature === rA.signature,
+    );
+    if (bestBIdx < 0) {
+      bestBIdx = recordsB.findIndex(
+        (rB, idx) =>
+          !matchedBIdx.has(idx) &&
+          rB.band === rA.band &&
+          !PURE_PAGE_NUMBER_SIG_RE.test(rB.signature) &&
+          Math.abs(rB.sampleRect.y0 - rA.sampleRect.y0) <= 24,
+      );
+    }
 
-    // Only flag when each document holds a single consistent repeating value that genuinely changed.
-    if (strippedA.length !== 1 || strippedB.length !== 1) continue;
-    const valA = strippedA[0]!;
-    const valB = strippedB[0]!;
-    if (valA === valB) continue;
-
-    // Skip if the entire difference is pure pagination numbering.
-    if (
-      BENIGN_PAGINATION_OR_REV_RE.test(valA) &&
-      BENIGN_PAGINATION_OR_REV_RE.test(valB) &&
-      valA.replace(/\d+/g, "#") === valB.replace(/\d+/g, "#")
-    ) {
+    if (bestBIdx < 0) {
+      const valA = valsA[0]!;
+      const cls = classifyEdit(valA, "", valA, "", "TEXT_EDIT", policy);
+      findings.push({
+        category: cls.category,
+        operation: "DELETE",
+        location: "MARGIN",
+        classification: cls.classification,
+        severity: cls.severity,
+        ruleId: cls.ruleId,
+        ruleRationale: `Repeating ${rA.band} margin band removed from Document B.`,
+        title: `Repeating ${rA.band} banner removed: "${valA}"`,
+        beforeText: valA,
+        contextLabel: `Repeating ${rA.band} margin (${rA.pages.length} pages)`,
+        boxesA: [{ page: rA.pages[0] ?? 1, rect: [rA.sampleRect.x0, rA.sampleRect.y0, rA.sampleRect.x1, rA.sampleRect.y1] }],
+        boxesB: [],
+      });
       continue;
     }
 
+    matchedBIdx.add(bestBIdx);
+    const rB = recordsB[bestBIdx]!;
+    const valsB = cleanValues(rB);
+    if (valsB.length === 0) continue;
+
+    const setA = new Set(valsA);
+    const setB = new Set(valsB);
+    const onlyInA = valsA.filter((v) => !setB.has(v));
+    const onlyInB = valsB.filter((v) => !setA.has(v));
+    if (onlyInA.length === 0 && onlyInB.length === 0) continue;
+
+    const valA = onlyInA[0] ?? valsA[0]!;
+    const valB = onlyInB[0] ?? valsB[0]!;
+    if (valA === valB || isBenignPaginationOnly(valA, valB)) continue;
+
     const cls = classifyEdit(valA, valB, valA, valB, "TEXT_EDIT", policy);
-    const pageA = rA.pages[0] ?? 1;
-    const pageB = rB.pages[0] ?? 1;
     findings.push({
       category: cls.category,
       operation: "REPLACE",
@@ -273,26 +307,39 @@ export function diffSuppressedMargins(
       classification: cls.classification,
       severity: cls.severity,
       ruleId: cls.ruleId,
-      ruleRationale: `Repeating ${rA.band} margin band changed across ${rB.pages.length} pages: ${cls.ruleRationale}`,
+      ruleRationale: `Repeating ${rA.band} margin band changed: ${cls.ruleRationale}`,
       title: `Repeating ${rA.band} banner changed: "${valA}" → "${valB}"`,
       beforeText: valA,
       afterText: valB,
       contextLabel: `Repeating ${rA.band} margin (${rB.pages.length} pages)`,
       numericDelta: cls.numericDelta,
-      boxesA: [
-        {
-          page: pageA,
-          rect: [rA.sampleRect.x0, rA.sampleRect.y0, rA.sampleRect.x1, rA.sampleRect.y1],
-        },
-      ],
-      boxesB: [
-        {
-          page: pageB,
-          rect: [rB.sampleRect.x0, rB.sampleRect.y0, rB.sampleRect.x1, rB.sampleRect.y1],
-        },
-      ],
+      boxesA: [{ page: rA.pages[0] ?? 1, rect: [rA.sampleRect.x0, rA.sampleRect.y0, rA.sampleRect.x1, rA.sampleRect.y1] }],
+      boxesB: [{ page: rB.pages[0] ?? 1, rect: [rB.sampleRect.x0, rB.sampleRect.y0, rB.sampleRect.x1, rB.sampleRect.y1] }],
     });
   }
+
+  // Also emit newly added repeating substantive banners present only in B.
+  recordsB.forEach((rB, idx) => {
+    if (matchedBIdx.has(idx) || PURE_PAGE_NUMBER_SIG_RE.test(rB.signature)) return;
+    const valsB = cleanValues(rB);
+    if (valsB.length === 0) return;
+    const valB = valsB[0]!;
+    const cls = classifyEdit("", valB, "", valB, "TEXT_EDIT", policy);
+    findings.push({
+      category: cls.category,
+      operation: "INSERT",
+      location: "MARGIN",
+      classification: cls.classification,
+      severity: cls.severity,
+      ruleId: cls.ruleId,
+      ruleRationale: `Repeating ${rB.band} margin band added in Document B.`,
+      title: `Repeating ${rB.band} banner added: "${valB}"`,
+      afterText: valB,
+      contextLabel: `Repeating ${rB.band} margin (${rB.pages.length} pages)`,
+      boxesA: [],
+      boxesB: [{ page: rB.pages[0] ?? 1, rect: [rB.sampleRect.x0, rB.sampleRect.y0, rB.sampleRect.x1, rB.sampleRect.y1] }],
+    });
+  });
 
   return findings;
 }

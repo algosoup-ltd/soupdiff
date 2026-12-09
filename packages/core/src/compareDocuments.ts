@@ -10,7 +10,7 @@ import { stitchParagraphs } from "./layout/ParagraphStitcher.js";
 import { detectBorderlessTables } from "./layout/BorderlessTableDetector.js";
 import { detectTables } from "./layout/TableDetector.js";
 import { stitchSplitTables } from "./layout/TableStitcher.js";
-import { extractDocxLogicalDocument } from "./ooxml/docx/DocxExtractor.js";
+import { extractDocxWithMeta } from "./ooxml/docx/DocxExtractor.js";
 import { comparePptxDecks } from "./ooxml/pptx/PptxDiffer.js";
 import { detectDocumentFormat } from "./ooxml/zipXml.js";
 import type {
@@ -24,6 +24,7 @@ import type {
   TableBlock,
 } from "./types/index.js";
 import {
+  applyPolicyFilters,
   assignDeterministicFindingIds,
   buildTerminalReport,
   comparePdfs,
@@ -77,14 +78,32 @@ async function pdfToLogicalDocument(
   const gutter = detectJointTwoColumnGutter(filtered.pages, filtered.pages, consumed);
   const paras = stitchParagraphs(filtered.pages, consumed, gutter);
 
+  const pdfImagePages = geom.pages
+    .filter((p) => p.images.some((img) => img.rect.x1 - img.rect.x0 >= 24 && img.rect.y1 - img.rect.y0 >= 16))
+    .map((p) => p.pageIndex + 1);
+  const extraIssues = [...cov.issues];
+  if (pdfImagePages.length > 0) {
+    extraIssues.push({
+      code: "VISUAL_REGION_SKIPPED",
+      side,
+      pages: pdfImagePages,
+      message: `Cross-format PDF side (${side}) contains embedded image(s) on page(s) ${pdfImagePages.join(", ")} that cannot be visually SSIM-compared against DOCX.`,
+    });
+  }
+  const adjustedCoverage = cov.records.map((rec) =>
+    pdfImagePages.includes(rec.page) && rec.status === "FULL"
+      ? { ...rec, status: "PARTIAL" as const, skippedVisualCount: Math.max(1, rec.skippedVisualCount) }
+      : rec,
+  );
+
   return {
     doc: {
       pagesCount: geom.pages.length,
       blocks: [...paras, ...stitchedTables],
       ignoredPaginationNoiseItems: filtered.ignoredPaginationNoiseItems,
     },
-    coverage: cov.records,
-    issues: cov.issues,
+    coverage: adjustedCoverage,
+    issues: extraIssues,
     allUnreadable: cov.allUnreadable,
   };
 }
@@ -114,7 +133,24 @@ function compareLogicalDocuments(
     renumberedClauses,
   } = diffParagraphBlocks(parasA, parasB, meta.options.policy);
 
-  const combined = [...tableFindings, ...paraFindings].sort(
+  const synthPagesA = Array.from({ length: docA.pagesCount }, (_, i) => ({
+    pageIndex: i,
+    width: 595,
+    height: 842,
+  }));
+  const synthPagesB = Array.from({ length: docB.pagesCount }, (_, i) => ({
+    pageIndex: i,
+    width: 595,
+    height: 842,
+  }));
+  const filteredCombined = applyPolicyFilters(
+    [...tableFindings, ...paraFindings],
+    synthPagesA,
+    synthPagesB,
+    meta.options.policy,
+  );
+
+  const combined = filteredCombined.sort(
     (x, y) =>
       (x.boxesB[0]?.page ?? x.boxesA[0]?.page ?? 9999) -
         (y.boxesB[0]?.page ?? y.boxesA[0]?.page ?? 9999) ||
@@ -214,6 +250,49 @@ export async function compareDocuments(
     policyApplied: Boolean(options.policy),
   };
 
+  // Astra #17: Enforce AbortSignal and maxFileBytes BEFORE inflating any OOXML ZIP archive!
+  if (options.signal?.aborted) {
+    return buildTerminalReport({
+      status: "CANCELLED",
+      extractorName: "pdfjs",
+      durationMs: Date.now() - startedAt,
+      pagesA: 0,
+      pagesB: 0,
+      docAHash,
+      docBHash,
+      formatA: "pdf",
+      formatB: "pdf",
+      issues: [{ code: "CANCELLED", side: "A", pages: [], message: "Comparison cancelled before start." }],
+      effectiveOptions,
+    });
+  }
+  const maxFileBytes = options.limits?.maxFileBytes;
+  if (
+    maxFileBytes !== undefined &&
+    (bytesA.byteLength > maxFileBytes || bytesB.byteLength > maxFileBytes)
+  ) {
+    return buildTerminalReport({
+      status: "BUDGET_EXCEEDED",
+      extractorName: "pdfjs",
+      durationMs: Date.now() - startedAt,
+      pagesA: 0,
+      pagesB: 0,
+      docAHash,
+      docBHash,
+      formatA: "pdf",
+      formatB: "pdf",
+      issues: [
+        ...(bytesA.byteLength > maxFileBytes
+          ? [{ code: "BUDGET_EXCEEDED" as const, side: "A" as const, pages: [], message: `Document A (${bytesA.byteLength} bytes) exceeds maxFileBytes (${maxFileBytes}).` }]
+          : []),
+        ...(bytesB.byteLength > maxFileBytes
+          ? [{ code: "BUDGET_EXCEEDED" as const, side: "B" as const, pages: [], message: `Document B (${bytesB.byteLength} bytes) exceeds maxFileBytes (${maxFileBytes}).` }]
+          : []),
+      ],
+      effectiveOptions,
+    });
+  }
+
   const formatA = detectDocumentFormat(bytesA);
   const formatB = detectDocumentFormat(bytesB);
 
@@ -286,16 +365,41 @@ export async function compareDocuments(
       const issues: DocumentRedlineReport["readabilityIssues"] = [];
 
       if (formatA === "docx") {
-        docA = extractDocxLogicalDocument(bytesA, {
+        const extracted = extractDocxWithMeta(bytesA, {
           trackedChangesMode: options.docxTrackedChangesMode,
         });
+        docA = extracted.document;
+        if (options.limits?.maxPages !== undefined && docA.pagesCount > options.limits.maxPages) {
+          return buildTerminalReport({
+            status: "BUDGET_EXCEEDED",
+            extractorName: "docx-ooxml",
+            durationMs: Date.now() - startedAt,
+            pagesA: docA.pagesCount,
+            pagesB: 0,
+            docAHash,
+            docBHash,
+            formatA,
+            formatB,
+            issues: [{ code: "BUDGET_EXCEEDED", side: "A", pages: [], message: `DOCX A (${docA.pagesCount} pages) exceeds maxPages (${options.limits.maxPages}).` }],
+            effectiveOptions,
+          });
+        }
+        const hasUncovered = extracted.uncoveredMediaCount > 0;
+        if (hasUncovered) {
+          issues.push({
+            code: "VISUAL_REGION_SKIPPED",
+            side: "A",
+            pages: [1],
+            message: `DOCX A contains ${extracted.uncoveredMediaCount} embedded media asset(s) not visually SSIM-compared.`,
+          });
+        }
         covA = Array.from({ length: docA.pagesCount }, (_, idx) => ({
           side: "A" as const,
           page: idx + 1,
-          status: "FULL" as const,
+          status: hasUncovered ? ("PARTIAL" as const) : ("FULL" as const),
           extractor: "docx-ooxml" as const,
           charCount: docA.blocks.length * 10,
-          skippedVisualCount: 0,
+          skippedVisualCount: idx === 0 ? extracted.uncoveredMediaCount : 0,
         }));
       } else {
         const res = await pdfToLogicalDocument(bytesA, "A", options);
@@ -321,16 +425,41 @@ export async function compareDocuments(
       }
 
       if (formatB === "docx") {
-        docB = extractDocxLogicalDocument(bytesB, {
+        const extracted = extractDocxWithMeta(bytesB, {
           trackedChangesMode: options.docxTrackedChangesMode,
         });
+        docB = extracted.document;
+        if (options.limits?.maxPages !== undefined && docB.pagesCount > options.limits.maxPages) {
+          return buildTerminalReport({
+            status: "BUDGET_EXCEEDED",
+            extractorName: "docx-ooxml",
+            durationMs: Date.now() - startedAt,
+            pagesA: docA.pagesCount,
+            pagesB: docB.pagesCount,
+            docAHash,
+            docBHash,
+            formatA,
+            formatB,
+            issues: [{ code: "BUDGET_EXCEEDED", side: "B", pages: [], message: `DOCX B (${docB.pagesCount} pages) exceeds maxPages (${options.limits.maxPages}).` }],
+            effectiveOptions,
+          });
+        }
+        const hasUncovered = extracted.uncoveredMediaCount > 0;
+        if (hasUncovered) {
+          issues.push({
+            code: "VISUAL_REGION_SKIPPED",
+            side: "B",
+            pages: [1],
+            message: `DOCX B contains ${extracted.uncoveredMediaCount} embedded media asset(s) not visually SSIM-compared.`,
+          });
+        }
         covB = Array.from({ length: docB.pagesCount }, (_, idx) => ({
           side: "B" as const,
           page: idx + 1,
-          status: "FULL" as const,
+          status: hasUncovered ? ("PARTIAL" as const) : ("FULL" as const),
           extractor: "docx-ooxml" as const,
           charCount: docB.blocks.length * 10,
-          skippedVisualCount: 0,
+          skippedVisualCount: idx === 0 ? extracted.uncoveredMediaCount : 0,
         }));
       } else {
         const res = await pdfToLogicalDocument(bytesB, "B", options);

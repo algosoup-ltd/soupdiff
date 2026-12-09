@@ -51,11 +51,7 @@ function extractWordRunText(nodes: OrderedXmlNode[], mode: "accept" | "reject"):
       }
       continue;
     }
-    if (tag === "w:tab") {
-      out += " ";
-      continue;
-    }
-    if (tag === "w:br" || tag === "w:cr") {
+    if (tag === "w:tab" || tag === "w:br" || tag === "w:cr") {
       out += " ";
       continue;
     }
@@ -63,7 +59,13 @@ function extractWordRunText(nodes: OrderedXmlNode[], mode: "accept" | "reject"):
       out += extractWordRunText(getChildren(n, tag), mode);
       continue;
     }
-    if (tag === "w:r" || tag === "w:hyperlink" || tag === "w:smartTag" || tag === "w:sdtContent" || tag === "w:sdt") {
+    if (
+      tag === "w:r" ||
+      tag === "w:hyperlink" ||
+      tag === "w:smartTag" ||
+      tag === "w:sdtContent" ||
+      tag === "w:sdt"
+    ) {
       out += extractWordRunText(getChildren(n, tag), mode);
     }
   }
@@ -81,14 +83,39 @@ function syntheticRect(yCursor: number, height = 18): { pageIndex: number; rect:
 }
 
 /**
- * Extracts a Word `.docx` OOXML archive directly into soupdiff's canonical `LogicalDocument`
- * (`ParagraphBlock[]` + `TableBlock[]` with `headerRow`), enabling 100% zero-upload
- * `.docx ↔ .docx` AND cross-format `.docx ↔ .pdf` comparison in both Browser and Node.js.
+ * Flattens container nodes (including body-level `w:sdt` -> `w:sdtContent` content controls,
+ * `w:hdr`, `w:ftr`, and `w:footnote`) into ordered `w:p` and `w:tbl` elements so no clause
+ * inside a content control, header, footer, or footnote is silently skipped (Astra #5).
  */
-export function extractDocxLogicalDocument(
+function collectBlockNodes(nodes: OrderedXmlNode[]): OrderedXmlNode[] {
+  const out: OrderedXmlNode[] = [];
+  for (const node of nodes) {
+    const tag = getTagName(node);
+    if (!tag) continue;
+    if (tag === "w:p" || tag === "w:tbl") {
+      out.push(node);
+    } else if (tag === "w:sdt" || tag === "w:sdtContent" || tag === "w:footnote" || tag === "w:endnote" || tag === "w:hdr" || tag === "w:ftr") {
+      out.push(...collectBlockNodes(getChildren(node, tag)));
+    }
+  }
+  return out;
+}
+
+export interface DocxExtractionResult {
+  document: LogicalDocument;
+  /** Uncompared non-text parts present in the archive (e.g. embedded images) so coverage stays fail-closed. */
+  uncoveredMediaCount: number;
+}
+
+/**
+ * Extracts a Word `.docx` OOXML archive directly into soupdiff's canonical `LogicalDocument`
+ * (`ParagraphBlock[]` + `TableBlock[]` with `headerRow`), covering body paragraphs, body-level
+ * content controls (`w:sdt`), tables, headers, footers, and footnotes/endnotes.
+ */
+export function extractDocxWithMeta(
   bytes: Uint8Array,
   options: { trackedChangesMode?: "accept" | "reject" } = {},
-): LogicalDocument {
+): DocxExtractionResult {
   const mode = options.trackedChangesMode ?? "accept";
   const archive = openOoxmlArchive(bytes);
   const ordered = archive.readOrderedXml("word/document.xml");
@@ -96,7 +123,6 @@ export function extractDocxLogicalDocument(
     throw new Error("Invalid .docx archive: missing word/document.xml");
   }
 
-  // Locate w:document -> w:body
   let bodyChildren: OrderedXmlNode[] = [];
   for (const root of ordered) {
     const docNode = root as OrderedXmlNode;
@@ -109,6 +135,48 @@ export function extractDocxLogicalDocument(
     }
   }
 
+  const allBlocks: Array<{ node: OrderedXmlNode; sourceLabel?: string }> = [];
+
+  // 1. Word headers (`word/header*.xml`)
+  for (const hdrPath of archive.list("word/header").filter((p) => p.endsWith(".xml"))) {
+    const hdrXml = archive.readOrderedXml(hdrPath) as OrderedXmlNode[] | undefined;
+    if (hdrXml) {
+      for (const b of collectBlockNodes(hdrXml)) allBlocks.push({ node: b, sourceLabel: "Header" });
+    }
+  }
+
+  // 2. Main body (recursing into w:sdt content controls!)
+  for (const b of collectBlockNodes(bodyChildren)) {
+    allBlocks.push({ node: b });
+  }
+
+  // 3. Footnotes & endnotes (`word/footnotes.xml`, `word/endnotes.xml`)
+  for (const extraPath of ["word/footnotes.xml", "word/endnotes.xml"]) {
+    const extraXml = archive.readOrderedXml(extraPath) as OrderedXmlNode[] | undefined;
+    if (!extraXml) continue;
+    for (const root of extraXml) {
+      const rootTag = getTagName(root);
+      if (!rootTag) continue;
+      for (const child of getChildren(root, rootTag)) {
+        const attrs = (child[":@"] ?? {}) as Record<string, string | undefined>;
+        // Skip Word's built-in separator / continuationSeparator footnotes (id <= 0).
+        const noteId = Number(attrs["@_w:id"] ?? 1);
+        if (Number.isFinite(noteId) && noteId <= 0) continue;
+        for (const b of collectBlockNodes([child])) {
+          allBlocks.push({ node: b, sourceLabel: "Footnote" });
+        }
+      }
+    }
+  }
+
+  // 4. Word footers (`word/footer*.xml`)
+  for (const ftrPath of archive.list("word/footer").filter((p) => p.endsWith(".xml"))) {
+    const ftrXml = archive.readOrderedXml(ftrPath) as OrderedXmlNode[] | undefined;
+    if (ftrXml) {
+      for (const b of collectBlockNodes(ftrXml)) allBlocks.push({ node: b, sourceLabel: "Footer" });
+    }
+  }
+
   const paragraphs: ParagraphBlock[] = [];
   const tables: TableBlock[] = [];
   let yCursor = 0;
@@ -116,7 +184,7 @@ export function extractDocxLogicalDocument(
   let tableSeq = 0;
   let lastHeading: string | undefined;
 
-  for (const node of bodyChildren) {
+  for (const { node, sourceLabel } of allBlocks) {
     const tag = getTagName(node);
     if (tag === "w:p") {
       const rawText = extractWordRunText(getChildren(node, "w:p"), mode)
@@ -128,8 +196,8 @@ export function extractDocxLogicalDocument(
       const pos = syntheticRect(yCursor, 20);
       yCursor += 28;
       const prefixMatch = CLAUSE_PREFIX_RE.exec(rawText);
-      const headingPrefix = prefixMatch?.[1]?.replace(/\.$/, "");
-      if (rawText.length <= 80) lastHeading = rawText;
+      const headingPrefix = prefixMatch?.[1]?.replace(/\.$/, "") ?? sourceLabel;
+      if (rawText.length <= 80 && !sourceLabel) lastHeading = rawText;
 
       paragraphs.push({
         kind: "paragraph",
@@ -157,7 +225,7 @@ export function extractDocxLogicalDocument(
         for (const cellNode of trChildren) {
           if (getTagName(cellNode) !== "w:tc") continue;
           const pTexts: string[] = [];
-          for (const tcChild of getChildren(cellNode, "w:tc")) {
+          for (const tcChild of collectBlockNodes(getChildren(cellNode, "w:tc"))) {
             if (getTagName(tcChild) === "w:p") {
               const t = extractWordRunText(getChildren(tcChild, "w:p"), mode)
                 .replace(/\s+/g, " ")
@@ -226,9 +294,21 @@ export function extractDocxLogicalDocument(
     ...tables.map((t) => t.pageRange[1] + 1),
   );
 
+  const uncoveredMediaCount = archive.list("word/media/").length;
+
   return {
-    pagesCount: maxPage,
-    blocks: [...paragraphs, ...tables],
-    ignoredPaginationNoiseItems: 0,
+    document: {
+      pagesCount: maxPage,
+      blocks: [...paragraphs, ...tables],
+      ignoredPaginationNoiseItems: 0,
+    },
+    uncoveredMediaCount,
   };
+}
+
+export function extractDocxLogicalDocument(
+  bytes: Uint8Array,
+  options: { trackedChangesMode?: "accept" | "reject" } = {},
+): LogicalDocument {
+  return extractDocxWithMeta(bytes, options).document;
 }

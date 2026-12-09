@@ -122,9 +122,37 @@
         "ignoredPaginationNoiseItems",
         "unreadablePagesA",
         "unreadablePagesB"
-      ]
+      ],
+      "properties": {
+        "pagesA": { "type": "integer", "minimum": 0 },
+        "pagesB": { "type": "integer", "minimum": 0 },
+        "highRiskChanges": { "type": "integer", "minimum": 0 },
+        "substantiveTextChanges": { "type": "integer", "minimum": 0 },
+        "tableChanges": { "type": "integer", "minimum": 0 },
+        "movedClauses": { "type": "integer", "minimum": 0 },
+        "renumberedClauses": { "type": "integer", "minimum": 0 },
+        "marginChanges": { "type": "integer", "minimum": 0 },
+        "visualChanges": { "type": "integer", "minimum": 0 },
+        "slideChanges": { "type": "integer", "minimum": 0 },
+        "duplicateBuildUpSlides": { "type": "integer", "minimum": 0 },
+        "ignoredPaginationNoiseItems": { "type": "integer", "minimum": 0 },
+        "unreadablePagesA": { "type": "integer", "minimum": 0 },
+        "unreadablePagesB": { "type": "integer", "minimum": 0 }
+      }
     },
-    "syncAnchors": { "type": "array" },
+    "syncAnchors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["pageA", "yA", "pageB", "yB"],
+        "properties": {
+          "pageA": { "type": "integer", "minimum": 1 },
+          "yA": { "type": "number" },
+          "pageB": { "type": "integer", "minimum": 1 },
+          "yB": { "type": "number" }
+        }
+      }
+    },
     "findings": {
       "type": "array",
       "items": {
@@ -180,8 +208,28 @@
           "ruleId": { "type": "string", "minLength": 1 },
           "ruleRationale": { "type": "string", "minLength": 1 },
           "title": { "type": "string", "minLength": 1 },
-          "boxesA": { "type": "array" },
-          "boxesB": { "type": "array" }
+          "boxesA": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["page", "rect"],
+              "properties": {
+                "page": { "type": "integer", "minimum": 1 },
+                "rect": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 }
+              }
+            }
+          },
+          "boxesB": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["page", "rect"],
+              "properties": {
+                "page": { "type": "integer", "minimum": 1 },
+                "rect": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 }
+              }
+            }
+          }
         }
       }
     }

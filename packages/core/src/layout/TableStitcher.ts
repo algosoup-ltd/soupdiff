@@ -58,15 +58,30 @@ export function stitchSplitTables(
     const consecutivePages = curStartPage === prevEndPage + 1;
     const nearBottom = tableBottomY(prev) >= prevPageH * 0.65;
     const nearTop = tableTopY(cur) <= curPageH * 0.35;
-    const headersMatch =
+    const headersMatchExact =
       prev.headers.length === cur.headers.length &&
-      headerSimilarity(prev.headers, cur.headers) >= 0.7;
+      prev.headers.every(
+        (h, idx) =>
+          h.toLowerCase().replace(/\s+/g, " ").trim() ===
+          (cur.headers[idx] ?? "").toLowerCase().replace(/\s+/g, " ").trim(),
+      );
+
+    // Only treat as a repeated continuation header when EVERY column header matches verbatim;
+    // a partially modified header (e.g. "Cap USD" -> "Cap EUR" on page 2) must NEVER be dropped.
+    const headersMatch =
+      headersMatchExact && headerSimilarity(prev.headers, cur.headers) >= 0.99;
 
     // Also allow headerless continuation when the table continues directly at top of next page
-    // with the exact same column count and no distinct bold title of its own.
+    // with the exact same column count, no distinct bold title, and does NOT look like a modified header.
+    const looksLikeModifiedHeader =
+      !headersMatchExact &&
+      prev.headers.length === cur.headers.length &&
+      headerSimilarity(prev.headers, cur.headers) >= 0.5;
+
     const sameColCountHeaderless =
       prev.headers.length === cur.headers.length &&
       !cur.title &&
+      !looksLikeModifiedHeader &&
       nearBottom &&
       nearTop;
 

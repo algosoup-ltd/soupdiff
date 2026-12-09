@@ -10,7 +10,12 @@ import type {
   RedlineFinding,
   ScrollSyncAnchor,
 } from "../../types/index.js";
-import { assignDeterministicFindingIds, SOUPDIFF_VERSION } from "../../index.js";
+import {
+  applyPolicyFilters,
+  assignDeterministicFindingIds,
+  buildTerminalReport,
+  SOUPDIFF_VERSION,
+} from "../../index.js";
 import { extractPptxDeck, type SlideModel, type SlideShapeModel } from "./PptxExtractor.js";
 import { detectDuplicateBuildUpSlides } from "./SlideDeduplicator.js";
 
@@ -88,6 +93,37 @@ export function comparePptxDecks(
 
   const deckA = extractPptxDeck(bytesA);
   const deckB = extractPptxDeck(bytesB);
+
+  // Astra #17: Enforce maxPages budget uniformly on PPTX slides too.
+  if (
+    options.limits?.maxPages !== undefined &&
+    (deckA.slides.length > options.limits.maxPages || deckB.slides.length > options.limits.maxPages)
+  ) {
+    return buildTerminalReport({
+      status: "BUDGET_EXCEEDED",
+      extractorName: "pptx-ooxml",
+      durationMs: Date.now() - startedAt,
+      pagesA: deckA.slides.length,
+      pagesB: deckB.slides.length,
+      docAHash,
+      docBHash,
+      formatA: "pptx",
+      formatB: "pptx",
+      issues: [
+        {
+          code: "BUDGET_EXCEEDED",
+          side: deckA.slides.length > options.limits.maxPages ? "A" : "B",
+          pages: [],
+          message: `PPTX deck slide count (${Math.max(deckA.slides.length, deckB.slides.length)}) exceeds maxPages budget (${options.limits.maxPages}).`,
+        },
+      ],
+      effectiveOptions: {
+        suppressMargins: options.suppressMargins ?? true,
+        ocrMode: "off",
+        policyApplied: Boolean(options.policy),
+      },
+    });
+  }
 
   const chainsA = detectDuplicateBuildUpSlides(deckA.slides);
   const chainsB = detectDuplicateBuildUpSlides(deckB.slides);
@@ -426,14 +462,22 @@ export function comparePptxDecks(
     });
   });
 
+  // Astra #13: Apply policy ignorePatterns & protectedRegions on PPTX slides too!
+  const filteredFindings = applyPolicyFilters(
+    findings,
+    deckA.slides.map((s) => ({ pageIndex: s.slideNumber - 1, width: s.widthPt, height: s.heightPt })),
+    deckB.slides.map((s) => ({ pageIndex: s.slideNumber - 1, width: s.widthPt, height: s.heightPt })),
+    options.policy,
+  );
+
   // Order findings by slide number
-  findings.sort(
+  filteredFindings.sort(
     (x, y) =>
       (x.boxesB[0]?.page ?? x.boxesA[0]?.page ?? 9999) -
       (y.boxesB[0]?.page ?? y.boxesA[0]?.page ?? 9999),
   );
 
-  const finalFindings = assignDeterministicFindingIds(findings);
+  const finalFindings = assignDeterministicFindingIds(filteredFindings);
 
   const coverage: PageCoverageRecord[] = [
     ...deckA.slides.map((s) => ({

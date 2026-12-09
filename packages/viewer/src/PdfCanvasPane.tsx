@@ -376,7 +376,8 @@ export function PdfCanvasPane({
     }
   };
 
-  const findings = report?.status === "OK" ? report.findings : [];
+  const findings =
+    report && (report.status === "OK" || report.status === "PARTIAL") ? report.findings : [];
 
   return (
     <div className="sd-pane">

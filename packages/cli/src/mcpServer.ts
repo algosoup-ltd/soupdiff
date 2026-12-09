@@ -1,4 +1,5 @@
-import { readFile, realpath, writeFile } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
+import { lstat, open, readFile, realpath } from "node:fs/promises";
 import { basename, dirname, resolve, sep } from "node:path";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -105,6 +106,45 @@ async function resolveConfinedPath(
     );
   }
   return canonicalTarget;
+}
+
+/**
+ * Writes bytes to a confined destination without following symlinks at the target path (Astra #1).
+ * Uses `lstat` pre-check + kernel `O_NOFOLLOW` so an existing symlink inside `--allow-dir`
+ * can never redirect a write outside the allowed directory.
+ */
+async function writeConfinedFile(targetPath: string, bytes: Uint8Array): Promise<void> {
+  try {
+    const st = await lstat(targetPath);
+    if (st.isSymbolicLink()) {
+      throw new Error(`Refusing to overwrite symlink destination "${targetPath}".`);
+    }
+  } catch (err) {
+    const code = (err as { code?: string }).code;
+    if (code !== "ENOENT") throw err;
+  }
+  const flags =
+    fsConstants.O_WRONLY |
+    fsConstants.O_CREAT |
+    fsConstants.O_TRUNC |
+    (fsConstants.O_NOFOLLOW ?? 0);
+  const handle = await open(targetPath, flags, 0o644);
+  try {
+    await handle.writeFile(bytes);
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Unified severity filter shared by compare_pdfs and get_findings (Astra #19). */
+function filterBySeverity(
+  findings: RedlineFinding[],
+  filter: "ALL" | "HIGH" | "MEDIUM" | "LOW",
+): RedlineFinding[] {
+  if (filter === "HIGH") return findings.filter((f) => f.severity === "HIGH");
+  if (filter === "MEDIUM") return findings.filter((f) => f.severity !== "LOW");
+  if (filter === "LOW") return findings.filter((f) => f.severity === "LOW");
+  return findings;
 }
 
 function projectFinding(f: RedlineFinding, includeGeometry: boolean): Partial<RedlineFinding> {
@@ -273,16 +313,11 @@ export function createSoupDiffMcpServer(options: McpServerOptions = {}): Server 
             fileNameA: basename(safePathA),
             fileNameB: basename(safePathB),
           });
-          await writeFile(safeOut, redlineBytes);
+          await writeConfinedFile(safeOut, redlineBytes);
           exportedRedlinePdfPath = safeOut;
         }
 
-        const filtered =
-          severityFilter === "HIGH"
-            ? report.findings.filter((f) => f.severity === "HIGH")
-            : severityFilter === "MEDIUM"
-              ? report.findings.filter((f) => f.severity !== "LOW")
-              : report.findings;
+        const filtered = filterBySeverity(report.findings, severityFilter);
 
         const slice = filtered.slice(0, limit).map((f) => projectFinding(f, includeGeometry));
 
@@ -344,10 +379,7 @@ export function createSoupDiffMcpServer(options: McpServerOptions = {}): Server 
         };
       }
 
-      let items = entry.report.findings;
-      if (parsed.data.severity !== "ALL") {
-        items = items.filter((f) => f.severity === parsed.data.severity);
-      }
+      let items = filterBySeverity(entry.report.findings, parsed.data.severity);
       if (parsed.data.location) {
         items = items.filter((f) => f.location === parsed.data.location);
       }
@@ -426,7 +458,7 @@ export function createSoupDiffMcpServer(options: McpServerOptions = {}): Server 
           fileNameA: basename(entry.pathA),
           fileNameB: basename(entry.pathB),
         });
-        await writeFile(safeOut, redlineBytes);
+        await writeConfinedFile(safeOut, redlineBytes);
         return {
           content: [
             {
@@ -471,7 +503,7 @@ export function createSoupDiffMcpServer(options: McpServerOptions = {}): Server 
         let writtenPath: string | undefined;
         if (parsed.data.outputPath) {
           const safeOut = await resolveConfinedPath(parsed.data.outputPath, allowDirs, true);
-          await writeFile(safeOut, res.deduplicatedBytes);
+          await writeConfinedFile(safeOut, res.deduplicatedBytes);
           writtenPath = safeOut;
         }
         return {

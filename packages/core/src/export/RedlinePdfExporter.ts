@@ -1,8 +1,8 @@
 import {
   PDFArray,
   PDFDocument,
+  PDFHexString,
   PDFName,
-  PDFString,
   StandardFonts,
   rgb,
   type PDFFont,
@@ -171,12 +171,13 @@ function attachStickyNoteAnnotation(
   contents: string,
   colorRgb: [number, number, number],
 ): void {
+  // PDFHexString.fromText encodes UTF-16BE with BOM per PDF spec so Unicode/Greek/CJK/€ notes never lose characters.
   const annotDict = doc.context.obj({
     Type: PDFName.of("Annot"),
     Subtype: PDFName.of("Text"),
     Rect: rectPdf,
-    Contents: PDFString.of(toWinAnsiSafe(contents)),
-    T: PDFString.of(toWinAnsiSafe(title)),
+    Contents: PDFHexString.fromText(contents),
+    T: PDFHexString.fromText(title),
     Name: PDFName.of("Comment"),
     C: colorRgb,
     F: 4, // Print flag
@@ -201,8 +202,8 @@ function attachMarkupAnnotation(
     Subtype: PDFName.of(subtype),
     Rect: rectPdf,
     QuadPoints: quadPoints,
-    Contents: PDFString.of(toWinAnsiSafe(contents)),
-    T: PDFString.of(toWinAnsiSafe(title)),
+    Contents: PDFHexString.fromText(contents),
+    T: PDFHexString.fromText(title),
     C: colorRgb,
     F: 4,
   });
@@ -412,12 +413,15 @@ export async function exportRedlinePdf(
     }
   }
 
-  // 2. Append printable Deleted Content Appendix so deleted clauses are legible on paper.
-  const deletions = report.findings.filter((f) => f.boxesB.length === 0 && (f.beforeText || f.title));
+  // 2. Append printable Deleted Content Appendix (Astra #20: include ALL DELETE operations including
+  // inline deletions, and paginate line-by-line so long deleted clauses never draw off-page!).
+  const deletions = report.findings.filter(
+    (f) => (f.operation === "DELETE" || f.boxesB.length === 0) && (f.beforeText || f.title),
+  );
   if (includeDeletionAppendix && deletions.length > 0) {
     const marginX = 48;
     let appPage = doc.addPage([595.28, 841.89]);
-    let y = 790;
+    let y = 730;
     let appPageNum = 1;
 
     const drawAppendixHeader = (page: PDFPage, num: number) => {
@@ -441,22 +445,22 @@ export async function exportRedlinePdf(
       );
     };
 
+    const nextAppendixPage = () => {
+      appPage = doc.addPage([595.28, 841.89]);
+      appPageNum += 1;
+      drawAppendixHeader(appPage, appPageNum);
+      y = 730;
+    };
+
     drawAppendixHeader(appPage, appPageNum);
-    y = 730;
 
     for (const del of deletions) {
       const textLines = wrapText(del.beforeText ?? del.title, 86);
-      const blockHeight = 28 + textLines.length * 12;
-      if (y - blockHeight < 54) {
-        appPage = doc.addPage([595.28, 841.89]);
-        appPageNum += 1;
-        drawAppendixHeader(appPage, appPageNum);
-        y = 730;
-      }
+      if (y - 32 < 54) nextAppendixPage();
 
       const pA = del.boxesA[0]?.page;
-      const pB = del.anchorB?.page;
-      const locLine = `#${del.displayIndex}  ${del.id}  [${del.severity}]  ${del.location}  |  Removed from v1 p.${pA ?? "?"}${pB ? ` (seam on v2 p.${pB})` : ""}`;
+      const pB = del.anchorB?.page ?? del.boxesB[0]?.page;
+      const locLine = `#${del.displayIndex}  ${del.id}  [${del.severity}]  ${del.location}  |  Removed from v1 p.${pA ?? "?"}${pB ? ` (v2 p.${pB})` : ""}`;
       appPage.drawText(encodePdfText(locLine, hasUnicodeFont), {
         x: marginX,
         y,
@@ -467,6 +471,7 @@ export async function exportRedlinePdf(
       y -= 13;
 
       for (const line of textLines) {
+        if (y < 54) nextAppendixPage();
         appPage.drawText(encodePdfText(line, hasUnicodeFont), {
           x: marginX + 8,
           y,

@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -174,9 +174,49 @@ describe("I3 & Wave 2 — CLI Exit Codes, Policy/Batch/CSV, Paginated MCP & Path
         },
       });
       expect(traversal.isError).toBe(true);
+
+      // Astra #1: Existing symlink inside --allow-dir pointing outside MUST be refused (no overwrite!)
+      const externalTarget = join(tmpdir(), `soupdiff-symlink-sentinel-${Date.now()}.txt`);
+      await writeFile(externalTarget, "DO_NOT_OVERWRITE", "utf8");
+      const evilLink = join(outDir, "evil-link.pdf");
+      await symlink(externalTarget, evilLink);
+      try {
+        const symWrite = await client.callTool({
+          name: "export_redline_pdf",
+          arguments: { reportId: compactJson.reportId, outputPdfPath: evilLink },
+        });
+        expect(symWrite.isError).toBe(true);
+        expect(await readFile(externalTarget, "utf8")).toBe("DO_NOT_OVERWRITE");
+      } finally {
+        await rm(externalTarget, { force: true });
+      }
     } finally {
       await client.close();
       await rm(outDir, { recursive: true, force: true });
+    }
+  });
+
+  it("Astra #12: CLI --review refuses sidecar whose docAHash/docBHash does not match compared files", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "soupdiff-review-"));
+    try {
+      const msaA = resolve(samplesDir, "msa-contract-v1.pdf");
+      const msaB = resolve(samplesDir, "msa-contract-v2.pdf");
+      const badSidecar = join(dir, "stale.soupdiff-review.json");
+      await writeFile(
+        badSidecar,
+        JSON.stringify({
+          schemaVersion: "1.0",
+          docAHash: "0".repeat(64),
+          docBHash: "f".repeat(64),
+          reviews: {},
+        }),
+        "utf8",
+      );
+      const run = await runCli([msaA, msaB, "--review", badSidecar, "--out", join(dir, "out.pdf")]);
+      expect(run.code).toBe(64);
+      expect(run.stderr).toContain("does not match");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
     }
   });
 

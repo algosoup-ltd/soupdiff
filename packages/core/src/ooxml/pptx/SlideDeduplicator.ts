@@ -57,12 +57,17 @@ export function isIncrementalBuildUpPair(prev: SlideModel, next: SlideModel): bo
   if (prevTablesSig !== nextTablesSig && prevTablesSig.length > 0) return false;
 
   const prevChartsSig = prev.charts
-    .map((c) => c.table.rows.map((r) => r.cells.map((x) => x.text).join("|")).join(";"))
+    .map((c) => `${c.table.headers.join("|")}::${c.table.rows.map((r) => r.cells.map((x) => x.text).join("|")).join(";")}`)
     .join("||");
   const nextChartsSig = next.charts
-    .map((c) => c.table.rows.map((r) => r.cells.map((x) => x.text).join("|")).join(";"))
+    .map((c) => `${c.table.headers.join("|")}::${c.table.rows.map((r) => r.cells.map((x) => x.text).join("|")).join(";")}`)
     .join("||");
   if (prevChartsSig !== nextChartsSig && prevChartsSig.length > 0) return false;
+
+  // Astra #9: Never discard a slide that carries unique speaker notes absent from the next slide!
+  const prevNotesNorm = prev.notes.replace(/\s+/g, " ").trim().toLowerCase();
+  const nextNotesNorm = next.notes.replace(/\s+/g, " ").trim().toLowerCase();
+  if (prevNotesNorm && !nextNotesNorm.includes(prevNotesNorm)) return false;
 
   const prevMedia = new Set(prev.media.map((m) => m.sha256));
   const nextMedia = new Set(next.media.map((m) => m.sha256));
@@ -70,26 +75,25 @@ export function isIncrementalBuildUpPair(prev: SlideModel, next: SlideModel): bo
     if (!nextMedia.has(hash)) return false;
   }
 
-  const bodyPrev = normTokens(prev.shapes.map((s) => s.text).join(" "));
-  const bodyNext = normTokens(next.shapes.map((s) => s.text).join(" "));
-  if (bodyPrev.length === 0) return false;
-  // Build-up slides either repeat identically or grow strictly in content.
-  if (bodyNext.length < bodyPrev.length) return false;
+  const prevLines = prev.shapes
+    .flatMap((s) => s.lines.map((l) => l.text.replace(/\s+/g, " ").trim().toLowerCase()))
+    .filter(Boolean);
+  const nextLines = next.shapes
+    .flatMap((s) => s.lines.map((l) => l.text.replace(/\s+/g, " ").trim().toLowerCase()))
+    .filter(Boolean);
+  if (prevLines.length === 0 || nextLines.length < prevLines.length) return false;
 
-  // Ordered subsequence containment check.
-  let j = 0;
-  let matched = 0;
-  for (const tok of bodyPrev) {
-    while (j < bodyNext.length && bodyNext[j] !== tok) {
-      j++;
+  // Astra #9: Require 100% exact ordered preservation of every line/bullet (including amounts,
+  // signs, and negations) so changing a single figure on a long slide can NEVER qualify as duplicate.
+  let lineCursor = 0;
+  for (const pl of prevLines) {
+    while (lineCursor < nextLines.length && nextLines[lineCursor] !== pl) {
+      lineCursor++;
     }
-    if (j < bodyNext.length) {
-      matched++;
-      j++;
-    }
+    if (lineCursor >= nextLines.length) return false;
+    lineCursor++;
   }
-  const containment = matched / bodyPrev.length;
-  return containment >= 0.92;
+  return true;
 }
 
 /**

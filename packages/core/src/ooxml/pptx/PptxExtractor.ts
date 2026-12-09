@@ -484,7 +484,14 @@ export function extractPptxDeck(bytes: Uint8Array): SlideDeckModel {
     const fullTextParts = [
       ...shapes.map((s) => s.text),
       ...tables.map((t) => [t.headers.join(" "), ...t.rows.map((r) => r.cells.map((c) => c.text).join(" "))].join("\n")),
-      ...charts.map((c) => [c.title ?? "", ...c.table.rows.map((r) => r.cells.map((x) => x.text).join(" "))].join("\n")),
+      // Astra #10: Include chart category headers (e.g. FY2025 vs FY2026) in fullText & fingerprint!
+      ...charts.map((c) =>
+        [
+          c.title ?? "",
+          c.table.headers.join(" | "),
+          ...c.table.rows.map((r) => r.cells.map((x) => x.text).join(" | ")),
+        ].join("\n"),
+      ),
       notes,
     ].filter(Boolean);
     const fullText = fullTextParts.join("\n").replace(/\s+/g, " ").trim();

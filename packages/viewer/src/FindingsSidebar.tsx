@@ -80,7 +80,8 @@ export function FindingsSidebar({
   const [filter, setFilter] = useState<FilterKind>("ALL");
   const [sortOrder, setSortOrder] = useState<SortOrder>("DOCUMENT");
 
-  const findings = report?.status === "OK" ? report.findings : [];
+  const findings =
+    report && (report.status === "OK" || report.status === "PARTIAL") ? report.findings : [];
 
   const counts = useMemo(
     () => ({
@@ -246,7 +247,9 @@ export function FindingsSidebar({
               />
             </div>
           </div>
-        ) : report?.status === "UNREADABLE" ? (
+        ) : report?.status === "UNREADABLE" ||
+          report?.status === "CANCELLED" ||
+          report?.status === "BUDGET_EXCEEDED" ? (
           <div style={{ padding: "18px 16px" }}>
             <div
               style={{
@@ -334,10 +337,48 @@ export function FindingsSidebar({
             </div>
           </div>
         ) : report && visible.length === 0 ? (
-          <div style={{ padding: "28px 16px", textAlign: "center", color: "var(--sd-quiet)" }}>
-            <CheckCircle2 size={20} style={{ margin: "0 auto 8px", color: "var(--sd-add)" }} />
+          <div style={{ padding: "20px 16px", textAlign: "center", color: "var(--sd-quiet)" }}>
+            {report.status === "PARTIAL" && (
+              <div
+                style={{
+                  textAlign: "left",
+                  border: "1px solid var(--sd-high-border, #d97706)",
+                  background: "var(--sd-high-bg, #fef3c7)",
+                  borderRadius: "8px",
+                  padding: "12px",
+                  marginBottom: "14px",
+                }}
+              >
+                <div style={{ fontWeight: 600, fontSize: "12.5px", color: "var(--sd-high, #92400e)", marginBottom: "6px" }}>
+                  Partial Coverage Warning
+                </div>
+                {report.readabilityIssues.map((iss, idx) => (
+                  <div key={idx} className="sd-mono" style={{ fontSize: "11px", marginTop: "4px", color: "var(--sd-ink)" }}>
+                    {iss.code} · Side {iss.side}
+                    {iss.pages.length > 0 ? ` · Pages ${iss.pages.join(", ")}` : ""}: {iss.message}
+                  </div>
+                ))}
+                {onRunLocalOcr &&
+                  report.readabilityIssues.some((iss) => iss.code === "SCANNED_LOW_TEXT_LAYER") && (
+                    <button
+                      type="button"
+                      onClick={onRunLocalOcr}
+                      className="sd-btn sd-btn-active"
+                      style={{ width: "100%", justifyContent: "center", marginTop: "10px", padding: "7px 10px", fontSize: "11.5px" }}
+                    >
+                      <ScanText size={13} />
+                      Run Selective Local OCR (0 bytes uploaded)
+                    </button>
+                  )}
+              </div>
+            )}
+            <CheckCircle2 size={20} style={{ margin: "0 auto 8px", color: report.status === "PARTIAL" ? "var(--sd-high, #d97706)" : "var(--sd-add)" }} />
             <div style={{ fontSize: "13px", fontWeight: 500, color: "var(--sd-ink)" }}>
-              {findings.length === 0 ? "No substantive differences" : "No findings in this filter"}
+              {findings.length === 0
+                ? report.status === "PARTIAL"
+                  ? "No differences on readable pages (partial coverage)"
+                  : "No substantive differences"
+                : "No findings in this filter"}
             </div>
             <div className="sd-mono" style={{ fontSize: "11.5px", marginTop: "4px" }}>
               {findings.length === 0
@@ -346,7 +387,41 @@ export function FindingsSidebar({
             </div>
           </div>
         ) : (
-          visible.map((f) => {
+          <>
+            {report?.status === "PARTIAL" && (
+              <div
+                style={{
+                  margin: "10px 12px 4px",
+                  border: "1px solid var(--sd-high-border, #d97706)",
+                  background: "var(--sd-high-bg, #fef3c7)",
+                  borderRadius: "8px",
+                  padding: "10px 12px",
+                }}
+              >
+                <div style={{ fontWeight: 600, fontSize: "12px", color: "var(--sd-high, #92400e)" }}>
+                  Partial Coverage — Uncompared Pages Detected
+                </div>
+                {report.readabilityIssues.map((iss, idx) => (
+                  <div key={idx} className="sd-mono" style={{ fontSize: "10.5px", marginTop: "4px", color: "var(--sd-ink)" }}>
+                    {iss.code} · Side {iss.side}
+                    {iss.pages.length > 0 ? ` (p.${iss.pages.join(", ")})` : ""}: {iss.message}
+                  </div>
+                ))}
+                {onRunLocalOcr &&
+                  report.readabilityIssues.some((iss) => iss.code === "SCANNED_LOW_TEXT_LAYER") && (
+                    <button
+                      type="button"
+                      onClick={onRunLocalOcr}
+                      className="sd-btn sd-btn-active"
+                      style={{ width: "100%", justifyContent: "center", marginTop: "8px", padding: "7px 10px", fontSize: "11.5px" }}
+                    >
+                      <ScanText size={13} />
+                      Run Selective Local OCR (0 bytes uploaded)
+                    </button>
+                  )}
+              </div>
+            )}
+            {visible.map((f) => {
             const isSelected = selectedFindingId === f.id;
             const isHovered = hoveredFindingId === f.id;
             return (
@@ -477,7 +552,8 @@ export function FindingsSidebar({
                 )}
               </button>
             );
-          })
+          })}
+          </>
         )}
       </div>
 

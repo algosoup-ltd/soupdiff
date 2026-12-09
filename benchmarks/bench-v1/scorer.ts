@@ -179,8 +179,11 @@ export function scoreDocumentStrict(
     report.status === "OK" &&
     report.findings.length === 0;
 
-  // For safety/abstention-only cases (gt empty, expectedStatus !== "OK")
+  // Astra #24: Even on abstention cases (expectedStatus !== "OK", gt empty), NEVER erase spurious
+  // emitted findings! Score FP / highFp honestly against report.findings.
   if (expectedStatus !== "OK" && gt.length === 0) {
+    const fp = report.findings.length;
+    const highFp = report.findings.filter((f) => f.severity === "HIGH").length;
     return {
       docId,
       expectedStatus,
@@ -188,21 +191,21 @@ export function scoreDocumentStrict(
       statusCorrect,
       falseClean,
       tp: 0,
-      fp: 0,
+      fp,
       fn: 0,
-      precision: 1,
+      precision: fp === 0 ? 1 : 0,
       recall: 1,
-      f1: statusCorrect ? 1 : 0,
+      f1: statusCorrect && fp === 0 ? 1 : 0,
       highGt: 0,
       highTp: 0,
-      highFp: 0,
+      highFp,
       highFn: 0,
-      highPrecision: 1,
+      highPrecision: highFp === 0 ? 1 : 0,
       highRecall: 1,
       boxChecked: 0,
       boxMatched: 0,
       missed: statusCorrect ? [] : [`Expected status ${expectedStatus}, got ${report.status}`],
-      extra: [],
+      extra: report.findings.map((f) => `${f.id} [${f.severity}] ${f.title}`),
     };
   }
 
