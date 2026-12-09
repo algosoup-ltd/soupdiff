@@ -199,6 +199,51 @@ describe("Wave 2 — Printable Unicode Redline PDF Exporter (#3)", () => {
     expect(changedPages[0]).toContain("Changed Pages Only (1/5p)");
     expect(changedPages[1]).toContain("Orig. Page 3 of 5");
     expect(changedPages[1]).toContain("$250,000");
+
+    // Astra #1: Verify serialized PDF object table contains ZERO omitted page objects or secret strings!
+    const secretA = await (async () => {
+      const d = await PDFDocument.create();
+      const f = await d.embedFont(StandardFonts.Helvetica);
+      d.addPage([595, 842]).drawText("Page 1 unchanged value $100.", { x: 48, y: 760, size: 11, font: f });
+      d.addPage([595, 842]).drawText("CONFIDENTIAL_OMITTED_PAGE2_SECRET_998877", { x: 48, y: 760, size: 11, font: f });
+      d.addPage([595, 842]).drawText("Page 3 payment due $500.", { x: 48, y: 760, size: 11, font: f });
+      return d.save({ useObjectStreams: false });
+    })();
+    const secretB = await (async () => {
+      const d = await PDFDocument.create();
+      const f = await d.embedFont(StandardFonts.Helvetica);
+      d.addPage([595, 842]).drawText("Page 1 unchanged value $100.", { x: 48, y: 760, size: 11, font: f });
+      d.addPage([595, 842]).drawText("CONFIDENTIAL_OMITTED_PAGE2_SECRET_998877", { x: 48, y: 760, size: 11, font: f });
+      d.addPage([595, 842]).drawText("Page 3 payment due $900.", { x: 48, y: 760, size: 11, font: f });
+      return d.save({ useObjectStreams: false });
+    })();
+    const secretRep = await comparePdfs(secretA, secretB);
+    const purgedBytes = await exportRedlinePdf(secretB, secretRep, {
+      includeCoverSheet: false,
+      includeDeletionAppendix: false,
+      changedPagesOnly: true,
+    });
+    const purgedDoc = await PDFDocument.load(purgedBytes);
+    expect(purgedDoc.getPageCount()).toBe(1);
+    const serializedLatin1 = Buffer.from(purgedBytes).toString("latin1");
+    expect(serializedLatin1).not.toContain("CONFIDENTIAL_OMITTED_PAGE2_SECRET_998877");
+
+    // Astra #20: PARTIAL changed-only export MUST retain & label uncompared pages requiring manual review!
+    const partialRep: PdfRedlineReport = {
+      ...secretRep,
+      status: "PARTIAL",
+      coverage: secretRep.coverage.map((c) =>
+        c.side === "B" && c.page === 2 ? { ...c, status: "PARTIAL" as const } : c,
+      ),
+    };
+    const partialChanged = await exportRedlinePdf(secretB, partialRep, {
+      includeCoverSheet: false,
+      includeDeletionAppendix: false,
+      changedPagesOnly: true,
+    });
+    const partialTexts = await extractAllText(partialChanged);
+    expect(partialTexts.length).toBe(2); // Retained uncompared Page 2 + changed Page 3!
+    expect(partialTexts[0]).toContain("UNCOMPARED — REVIEW");
   });
 
   it("Formats Departures Markdown and XSS-safe zero-network Offline HTML reports", async () => {

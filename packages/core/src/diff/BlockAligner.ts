@@ -268,8 +268,8 @@ export function diffParagraphBlocks(
     for (const j of candidates) {
       if (matchedB.has(j)) continue;
       const sim = blockSimilarity(na, normB[j]!);
-      const leadA = blocksA[i]!.headingPrefix ?? blocksA[i]!.text.match(LEADING_NUM_RE)?.[0].trim();
-      const leadB = blocksB[j]!.headingPrefix ?? blocksB[j]!.text.match(LEADING_NUM_RE)?.[0].trim();
+      const leadA = (blocksA[i]!.headingPrefix ?? blocksA[i]!.text.match(LEADING_NUM_RE)?.[0].trim())?.replace(/\.$/, "");
+      const leadB = (blocksB[j]!.headingPrefix ?? blocksB[j]!.text.match(LEADING_NUM_RE)?.[0].trim())?.replace(/\.$/, "");
       const sameHeadingPrefix = leadA !== undefined && leadA === leadB;
       // Short numbered headings ("3. Timestamp Server" -> "3. hashclock Server") lose their
       // shared leading number during normalizeForMatch; boost threshold when prefix matches.
@@ -307,7 +307,7 @@ export function diffParagraphBlocks(
     const prefixChanged =
       a.headingPrefix !== undefined &&
       b.headingPrefix !== undefined &&
-      a.headingPrefix !== b.headingPrefix;
+      a.headingPrefix.replace(/\.$/, "") !== b.headingPrefix.replace(/\.$/, "");
     const inversions = inversionCounts[i]!;
     if (inversions >= 2 || (prefixChanged && inversions >= 1)) {
       movedSet.add(p);
@@ -328,7 +328,7 @@ export function diffParagraphBlocks(
     const prefixChanged =
       a.headingPrefix !== undefined &&
       b.headingPrefix !== undefined &&
-      a.headingPrefix !== b.headingPrefix;
+      a.headingPrefix.replace(/\.$/, "") !== b.headingPrefix.replace(/\.$/, "");
 
     const clauseTag = prefixChanged
       ? `Clause ${a.headingPrefix} → ${b.headingPrefix}`

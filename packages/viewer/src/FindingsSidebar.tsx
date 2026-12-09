@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -128,6 +128,12 @@ export function FindingsSidebar({
   const [filter, setFilter] = useState<FilterKind>("ALL");
   const [sortOrder, setSortOrder] = useState<SortOrder>("DOCUMENT");
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
+
+  // Astra #9: Clear local note drafts whenever the document pair or external review decisions change
+  // so stale drafts can never overwrite freshly imported sidecar notes on blur.
+  useEffect(() => {
+    setNoteDrafts({});
+  }, [report?.docAHash, report?.docBHash, reviewState]);
 
   const findings =
     report && (report.status === "OK" || report.status === "PARTIAL") ? report.findings : [];

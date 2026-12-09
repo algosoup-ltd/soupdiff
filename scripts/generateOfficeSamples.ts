@@ -1,9 +1,22 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { encodeUtf8, repackOoxmlArchive } from "../packages/core/src/ooxml/zipXml.js";
+
+function resolveSofficeBinary(): string {
+  for (const cand of [
+    process.env.SOFFICE_PATH,
+    "/opt/homebrew/bin/soffice",
+    "/usr/local/bin/soffice",
+    "/usr/bin/soffice",
+    "/usr/bin/libreoffice",
+  ]) {
+    if (cand && existsSync(cand)) return cand;
+  }
+  return "soffice";
+}
 
 function strToU8(s: string): Uint8Array {
   return encodeUtf8(s);
@@ -485,7 +498,7 @@ const tmp = mkdtempSync(join(tmpdir(), "soupdiff-office-samples-"));
 try {
   const signedDocxPath = join(tmp, "msa-execution-v2.docx");
   writeFileSync(signedDocxPath, docxSignedDraft);
-  execFileSync("/opt/homebrew/bin/soffice", [
+  execFileSync(resolveSofficeBinary(), [
     "--headless",
     "--convert-to",
     "pdf",

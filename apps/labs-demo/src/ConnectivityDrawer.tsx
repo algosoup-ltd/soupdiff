@@ -20,7 +20,8 @@ npx @algosoup/soupdiff-cli dedup lecture-slides.pptx --out clean.pptx`,
     id: "git",
     label: "Native Git Diff (PDF · PPTX · DOCX)",
     description: "Hook soupdiff into git diff & git difftool so binary docs render crisp semantic diffs.",
-    code: `npx @algosoup/soupdiff-cli git-config --apply
+    code: `npm install -g @algosoup/soupdiff-cli
+soupdiff git-config --apply
 # Add to .gitattributes:
 # *.pdf  diff=soupdiff
 # *.pptx diff=soupdiff

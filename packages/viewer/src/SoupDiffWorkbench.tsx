@@ -389,12 +389,28 @@ export function SoupDiffWorkbench({
           setReviewImportError("Sidecar hash mismatch — belongs to a different document pair.");
           return;
         }
+        // Astra #8: Match imported review IDs against active findings and report any unmatched IDs loudly.
+        const validIds = new Set(effectiveReport.findings.map((f) => f.id));
+        const matched: Record<string, ReviewDecision> = {};
+        let unmatchedCount = 0;
+        for (const [fid, dec] of Object.entries(parsed.reviews ?? {})) {
+          if (validIds.has(fid)) {
+            matched[fid] = dec;
+          } else {
+            unmatchedCount += 1;
+          }
+        }
         if (controlledOnReviewChange) {
-          for (const [fid, dec] of Object.entries(parsed.reviews ?? {})) {
+          for (const [fid, dec] of Object.entries(matched)) {
             controlledOnReviewChange(fid, dec);
           }
         } else {
-          setLocalReviewState(parsed.reviews ?? {});
+          setLocalReviewState(matched);
+        }
+        if (unmatchedCount > 0) {
+          setReviewImportError(
+            `Imported ${Object.keys(matched).length} decision(s); ${unmatchedCount} sidecar ID(s) did not match current findings.`,
+          );
         }
       } catch (err) {
         setReviewImportError(err instanceof Error ? err.message : "Invalid review JSON file.");
@@ -410,9 +426,28 @@ export function SoupDiffWorkbench({
       fileNameB,
       reviewState: effectiveReviewState,
     });
-    await navigator.clipboard?.writeText(md).catch(() => undefined);
-    setCopiedDepartures(true);
-    window.setTimeout(() => setCopiedDepartures(false), 1800);
+    // Astra #22: Report "Copied" ONLY after clipboard write succeeds; fall back to downloading .md otherwise.
+    let copied = false;
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      try {
+        await navigator.clipboard.writeText(md);
+        copied = true;
+      } catch {
+        copied = false;
+      }
+    }
+    if (copied) {
+      setCopiedDepartures(true);
+      window.setTimeout(() => setCopiedDepartures(false), 1800);
+    } else {
+      const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `soupdiff-departures-${fileNameB.replace(/\.[^.]+$/, "")}.md`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
   }, [effectiveReport, fileNameA, fileNameB, effectiveReviewState]);
 
   const handleExportHtml = useCallback(() => {

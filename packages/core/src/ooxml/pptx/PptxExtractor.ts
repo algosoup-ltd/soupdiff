@@ -42,6 +42,8 @@ export interface SlideModel {
   charts: SlideChartModel[];
   notes: string;
   media: SlideMediaRef[];
+  /** Canonical hashes of non-text drawing geometry (arrows, connectors, textless shapes, picture transforms). */
+  nonTextDrawings: string[];
   /** Canonical normalized full text (title + shapes + tables + charts + notes) for alignment. */
   fullText: string;
   fingerprint: string;
@@ -346,6 +348,7 @@ export function extractPptxDeck(bytes: Uint8Array): SlideDeckModel {
     const shapes: SlideShapeModel[] = [];
     const tables: TableBlock[] = [];
     const charts: SlideChartModel[] = [];
+    const nonTextDrawings: string[] = [];
     let tableSeq = 0;
     let chartSeq = 0;
 
@@ -373,7 +376,20 @@ export function extractPptxDeck(bytes: Uint8Array): SlideDeckModel {
         const rect = parseXfrmRect(spPr?.["a:xfrm"], offX, offY, scX, scY);
         const lines = extractParagraphsFromTxBody(spRec["p:txBody"]);
         const text = lines.map((l) => l.text).join("\n").trim();
-        if (!text) continue;
+        if (!text) {
+          // Astra #4: Record textless drawing/diagram geometry (boxes, callouts, freeforms) so
+          // slide deduplication never silently discards a distinct diagram step.
+          const geomSig = JSON.stringify({
+            kind: "sp",
+            rect: [Math.round(rect.x0), Math.round(rect.y0), Math.round(rect.x1), Math.round(rect.y1)],
+            prstGeom: spPr?.["a:prstGeom"] ?? null,
+            custGeom: spPr?.["a:custGeom"] ?? null,
+            solidFill: spPr?.["a:solidFill"] ?? null,
+            ln: spPr?.["a:ln"] ?? null,
+          });
+          nonTextDrawings.push(sha256Hex(geomSig).slice(0, 16));
+          continue;
+        }
 
         shapes.push({
           id: String(cNvPr?.["@_id"] ?? shapes.length + 1),
@@ -383,6 +399,37 @@ export function extractPptxDeck(bytes: Uint8Array): SlideDeckModel {
           lines,
           text,
         });
+      }
+
+      // Astra #4: Record native arrows & connectors (p:cxnSp) and picture placements (p:pic).
+      for (const cxn of asArray(container["p:cxnSp"])) {
+        const cxnRec = (cxn ?? {}) as Record<string, unknown>;
+        const spPr = cxnRec["p:spPr"] as Record<string, unknown> | undefined;
+        const rect = parseXfrmRect(spPr?.["a:xfrm"], offX, offY, scX, scY);
+        const sig = JSON.stringify({
+          kind: "cxnSp",
+          rect: [Math.round(rect.x0), Math.round(rect.y0), Math.round(rect.x1), Math.round(rect.y1)],
+          prstGeom: spPr?.["a:prstGeom"] ?? null,
+          ln: spPr?.["a:ln"] ?? null,
+        });
+        nonTextDrawings.push(sha256Hex(sig).slice(0, 16));
+      }
+
+      for (const pic of asArray(container["p:pic"])) {
+        const picRec = (pic ?? {}) as Record<string, unknown>;
+        const spPr = picRec["p:spPr"] as Record<string, unknown> | undefined;
+        const rect = parseXfrmRect(spPr?.["a:xfrm"], offX, offY, scX, scY);
+        const blipFill = picRec["p:blipFill"] as Record<string, unknown> | undefined;
+        const blip = blipFill?.["a:blip"] as Record<string, string | undefined> | undefined;
+        const embedId = blip?.["@_r:embed"];
+        const target = embedId ? slideRels.get(embedId)?.target : undefined;
+        const rawBytes = target ? archive.files[target.replace(/^\/+/, "")] : undefined;
+        const sig = JSON.stringify({
+          kind: "pic",
+          rect: [Math.round(rect.x0), Math.round(rect.y0), Math.round(rect.x1), Math.round(rect.y1)],
+          mediaHash: rawBytes ? sha256Hex(rawBytes).slice(0, 16) : embedId ?? "",
+        });
+        nonTextDrawings.push(sha256Hex(sig).slice(0, 16));
       }
 
       for (const gf of asArray(container["p:graphicFrame"])) {
@@ -512,6 +559,7 @@ export function extractPptxDeck(bytes: Uint8Array): SlideDeckModel {
       charts,
       notes,
       media,
+      nonTextDrawings,
       fullText,
       fingerprint,
     });

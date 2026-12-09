@@ -297,4 +297,77 @@ describe("Astra Round-2 Hardening Regressions (All High & Medium Audit Findings)
     expect(sc.fp).toBeGreaterThan(0);
     expect(sc.f1).toBe(0);
   });
+
+  it("Astra R3 #2 & #4: OCR preserves original page visual regions; PPTX dedup refuses to drop distinct arrow/diagram slide", async () => {
+    const makeScanGeom = (lumaVal: number) => ({
+      pages: [
+        {
+          pageIndex: 0,
+          width: 612,
+          height: 792,
+          runs: [],
+          segments: [],
+          imageRects: [{ x0: 40, y0: 40, x1: 560, y1: 740 }],
+          images: [
+            {
+              rect: { x0: 80, y0: 500, x1: 260, y1: 600 },
+              pixelWidth: 360,
+              pixelHeight: 200,
+              lumaGrid: Array.from({ length: 256 }, (_, i) => (i % 16 < 8 ? lumaVal : 250 - lumaVal)),
+            },
+          ],
+          extractor: "pdfjs" as const,
+        },
+      ],
+      extractor: "pdfjs" as const,
+    });
+    const fakeExtractor = {
+      name: "pdfjs" as const,
+      async extract(bytes: Uint8Array) {
+        return makeScanGeom(bytes[0] === 1 ? 20 : 210);
+      },
+    };
+    const fakeOcr = {
+      async ocrPages(_bytes: Uint8Array, pageIndices: number[]) {
+        const m = new Map<number, PageGeometry>();
+        for (const idx of pageIndices) {
+          m.set(idx, {
+            pageIndex: idx,
+            width: 612,
+            height: 792,
+            runs: [makeRun("1.1 Executed agreement text identical on both scans.", 50, 120)],
+            segments: [],
+            imageRects: [],
+            images: [],
+            extractor: "tesseract-ocr",
+            ocrMetadata: { meanConfidence: 95, lowConfidenceWordCount: 0, droppedWordCount: 0 },
+          });
+        }
+        return m;
+      },
+    };
+    const { comparePdfs } = await import("../src/index.js");
+    const ocrVisualRep = await comparePdfs(new Uint8Array([1, 2, 3]), new Uint8Array([2, 2, 3]), {
+      extractor: fakeExtractor,
+      ocrMode: "auto",
+      ocrAdapter: fakeOcr,
+    });
+    expect(ocrVisualRep.findings.some((f) => f.location === "VISUAL_REGION")).toBe(true);
+
+    const slideWithArrow = `<?xml version="1.0" encoding="UTF-8"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Architecture</a:t></a:r></a:p></p:txBody></p:sp><p:sp><p:nvSpPr><p:cNvPr id="3" name="Body"/><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Step 1: Ingest</a:t></a:r></a:p></p:txBody></p:sp><p:cxnSp><p:spPr><a:xfrm><a:off x="100000" y="200000"/><a:ext cx="500000" cy="0"/></a:xfrm><a:prstGeom prst="straightConnector1"/></p:spPr></p:cxnSp></p:spTree></p:cSld></p:sld>`;
+    const slideNoArrow = `<?xml version="1.0" encoding="UTF-8"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Architecture</a:t></a:r></a:p></p:txBody></p:sp><p:sp><p:nvSpPr><p:cNvPr id="3" name="Body"/><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Step 1: Ingest</a:t></a:r></a:p><a:p><a:r><a:t>Step 2: Store</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`;
+    const diagramDeck = zipSync({
+      "ppt/presentation.xml": strToU8(
+        `<?xml version="1.0" encoding="UTF-8"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/><p:sldId id="257" r:id="rId2"/></p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/></p:presentation>`,
+      ),
+      "ppt/_rels/presentation.xml.rels": strToU8(
+        `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide2.xml"/></Relationships>`,
+      ),
+      "ppt/slides/slide1.xml": strToU8(slideWithArrow),
+      "ppt/slides/slide2.xml": strToU8(slideNoArrow),
+    });
+    const diagramDedup = deduplicatePptx(diagramDeck);
+    expect(diagramDedup.finalSlideCount).toBe(2);
+    expect(diagramDedup.removedSlideNumbers).toHaveLength(0);
+  });
 });

@@ -746,7 +746,18 @@ export async function comparePdfs(
           ocrDone += targetA.length;
           geomA = {
             ...geomA,
-            pages: geomA.pages.map((p) => ocrMapA.get(p.pageIndex) ?? p),
+            pages: geomA.pages.map((p) => {
+              const ocrPage = ocrMapA.get(p.pageIndex);
+              if (!ocrPage) return p;
+              // Astra #2: Preserve original page images, imageRects & segments so visual SSIM
+              // still detects changed signatures/diagrams on OCR'd pages instead of returning OK / 0!
+              return {
+                ...p,
+                runs: ocrPage.runs,
+                extractor: "tesseract-ocr" as const,
+                ocrMetadata: ocrPage.ocrMetadata,
+              };
+            }),
           };
         }
 
@@ -761,7 +772,16 @@ export async function comparePdfs(
           });
           geomB = {
             ...geomB,
-            pages: geomB.pages.map((p) => ocrMapB.get(p.pageIndex) ?? p),
+            pages: geomB.pages.map((p) => {
+              const ocrPage = ocrMapB.get(p.pageIndex);
+              if (!ocrPage) return p;
+              return {
+                ...p,
+                runs: ocrPage.runs,
+                extractor: "tesseract-ocr" as const,
+                ocrMetadata: ocrPage.ocrMetadata,
+              };
+            }),
           };
         }
 

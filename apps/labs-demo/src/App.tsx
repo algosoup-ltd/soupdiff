@@ -119,11 +119,18 @@ export function App() {
         onOpenConnect={() => setConnectOpen(true)}
       />
 
-      {activeTab === "dedup" ? (
-        <PptxDedupTab />
-      ) : (
-        <>
-          {/* Compact Multi-Format Archetype Switcher Strip */}
+      {activeTab === "dedup" && <PptxDedupTab />}
+
+      {/* Astra #7: Keep SoupDiffWorkbench mounted across tab switches so review decisions & scroll state persist */}
+      <div
+        style={{
+          display: activeTab === "compare" ? "flex" : "none",
+          flexDirection: "column",
+          flex: 1,
+          minHeight: 0,
+        }}
+      >
+        {/* Compact Multi-Format Archetype Switcher Strip */}
       <div
         style={{
           display: "flex",
@@ -268,8 +275,7 @@ export function App() {
           </div>
         }
       />
-        </>
-      )}
+      </div>
 
       <ConnectivityDrawer open={connectOpen} onClose={() => setConnectOpen(false)} />
     </div>

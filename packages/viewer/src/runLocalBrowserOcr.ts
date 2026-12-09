@@ -1,6 +1,6 @@
 import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
 import {
-  comparePdfs,
+  compareDocuments,
   type OcrPageAdapter,
   type PageGeometry,
   type PdfRedlineReport,
@@ -258,7 +258,7 @@ export async function runLocalBrowserOcr(
     onProgress: options.onProgress,
   });
 
-  const report = await comparePdfs(pdfA, pdfB, {
+  const report = await compareDocuments(pdfA, pdfB, {
     ocrMode: options.mode ?? "auto",
     ocrLang: options.language ?? "eng",
     ocrDpi: Math.round((options.renderScale ?? 2.0) * 72),

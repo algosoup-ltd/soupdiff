@@ -413,9 +413,14 @@ async function main(): Promise<void> {
 
   // Batch directory comparison mode
   if (statA.isDirectory() && statB.isDirectory()) {
-    // Astra #12: Refuse single-pair --review sidecar in batch directory mode.
+    // Astra #12 & #15: Refuse single-pair flags in batch directory mode rather than silently ignoring them.
     if (reviewSidecar) {
       process.stderr.write("Error: --review sidecar applies to a single document pair and cannot be used in batch directory mode.\n");
+      process.exitCode = 64;
+      return;
+    }
+    if (cli.htmlOutPath || cli.markdownMode || cli.markdownOutPath) {
+      process.stderr.write("Error: --html and --markdown apply to single document pairs and are not yet supported in batch directory mode (use --json and/or --csv).\n");
       process.exitCode = 64;
       return;
     }

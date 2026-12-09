@@ -5,14 +5,18 @@ import {
   extractDocxLogicalDocument,
   extractPptxDeck,
   PdfJsExtractor,
+  sha256Hex,
 } from "@algosoup/soupdiff";
 
-export const GIT_CONFIG_SNIPPET = `# 1. Add to .gitattributes in your repository:
+export const GIT_CONFIG_SNIPPET = `# 1. Install the CLI globally so Git can invoke a persistent binary:
+npm install -g @algosoup/soupdiff-cli
+
+# 2. Add to .gitattributes in your repository:
 *.pdf  diff=soupdiff
 *.pptx diff=soupdiff
 *.docx diff=soupdiff
 
-# 2. Configure Git once (repo-local or --global):
+# 3. Configure Git once (repo-local or --global):
 git config diff.soupdiff.textconv "soupdiff textconv"
 git config diff.soupdiff.cachetextconv true
 
@@ -20,29 +24,60 @@ git config diff.soupdiff.cachetextconv true
 git config difftool.soupdiff.cmd 'soupdiff "$LOCAL" "$REMOTE"'
 `;
 
+function resolvePersistentCliCommand(): string {
+  // Astra #16: Verify a persistent executable exists before persisting git config
+  // (never leave a broken bare `soupdiff` driver when invoked ephemerally via npx).
+  try {
+    const resolved = execFileSync(
+      process.platform === "win32" ? "where" : "which",
+      ["soupdiff"],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
+    )
+      .split(/\r?\n/)[0]
+      ?.trim();
+    if (resolved && !resolved.includes("_npx")) {
+      return "soupdiff";
+    }
+  } catch {
+    // Not on PATH — fall through to explicit check below.
+  }
+  const scriptPath = process.argv[1];
+  if (scriptPath && !scriptPath.includes("_npx") && !scriptPath.includes("npm-cache")) {
+    const escapedNode = process.execPath.replace(/"/g, '\\"');
+    const escapedBin = scriptPath.replace(/"/g, '\\"');
+    return `"${escapedNode}" "${escapedBin}"`;
+  }
+  throw new Error(
+    "Cannot apply Git diff driver from an ephemeral npx cache without a persistent `soupdiff` binary on PATH. Install globally first (`npm install -g @algosoup/soupdiff-cli`) and re-run `soupdiff git-config --apply`.",
+  );
+}
+
 /**
  * Configures the current Git repository's `diff.soupdiff.textconv` and `difftool.soupdiff.cmd`
- * without touching global user config unless explicitly requested.
+ * after verifying that a persistent executable is available for future Git invocations.
  */
-export function applyLocalGitConfig(): void {
-  execFileSync("git", ["config", "diff.soupdiff.textconv", "soupdiff textconv"], {
+export function applyLocalGitConfig(): string {
+  const cmd = resolvePersistentCliCommand();
+  execFileSync("git", ["config", "diff.soupdiff.textconv", `${cmd} textconv`], {
     stdio: "inherit",
   });
   execFileSync("git", ["config", "diff.soupdiff.cachetextconv", "true"], {
     stdio: "inherit",
   });
-  execFileSync("git", ["config", "difftool.soupdiff.cmd", 'soupdiff "$LOCAL" "$REMOTE"'], {
+  execFileSync("git", ["config", "difftool.soupdiff.cmd", `${cmd} "$LOCAL" "$REMOTE"`], {
     stdio: "inherit",
   });
+  return cmd;
 }
 
 /**
  * Deterministic `git diff` textconv converter for `.pdf`, `.pptx`, and `.docx`.
- * Produces clean, line-stable canonical text so `git diff HEAD~1 deck.pptx` and
- * `git diff HEAD~1 contract.pdf` show readable structural diffs in any terminal or IDE.
+ * Produces clean, line-stable canonical text AND includes media/drawing/scan content digests
+ * (Astra #3) so replacing an image, diagram, or scanned PDF page never looks clean in `git diff`.
  */
 export async function renderGitTextconv(filePath: string): Promise<string> {
   const bytes = new Uint8Array(await readFile(filePath));
+  const fileDigest = sha256Hex(bytes).slice(0, 16);
   const fmt = detectDocumentFormat(bytes);
 
   if (fmt === "pptx") {
@@ -73,6 +108,12 @@ export async function renderGitTextconv(filePath: string): Promise<string> {
           out.push(`  | ${row.cells.map((c) => c.text).join(" | ")} |`);
         }
       }
+      for (const m of s.media) {
+        out.push(`[Media: ${m.path} sha256=${m.sha256.slice(0, 16)} bytes=${m.byteLength}]`);
+      }
+      if (s.nonTextDrawings.length > 0) {
+        out.push(`[Drawings: ${s.nonTextDrawings.join(",")}]`);
+      }
       if (s.notes) {
         out.push(`[Speaker Notes] ${s.notes}`);
       }
@@ -100,13 +141,19 @@ export async function renderGitTextconv(filePath: string): Promise<string> {
     return `${out.join("\n").trimEnd()}\n`;
   }
 
-  // Default: PDF text layer via PdfJsExtractor
+  // Default: PDF text layer + visual image digests & explicit scan-page digest markers
   const extractor = new PdfJsExtractor();
   const geom = await extractor.extract(bytes);
   const out: string[] = [];
   for (const page of geom.pages) {
     out.push(`--- Page ${page.pageIndex + 1} ---`);
-    // Group runs into reading-order lines by Y coordinate
+    const totalChars = page.runs.reduce((s, r) => s + r.text.trim().length, 0);
+    if (totalChars < 20 && (page.images.length > 0 || page.imageRects.length > 0)) {
+      const imgDigest = sha256Hex(
+        JSON.stringify(page.images.map((im) => [im.pixelWidth, im.pixelHeight, im.lumaGrid])),
+      ).slice(0, 16);
+      out.push(`[UNREPRESENTED_SCAN_PAGE fileSha256=${fileDigest} visualDigest=${imgDigest}]`);
+    }
     const sorted = [...page.runs].sort(
       (a, b) => Math.round(a.rect.y0 / 4) - Math.round(b.rect.y0 / 4) || a.rect.x0 - b.rect.x0,
     );
@@ -123,6 +170,12 @@ export async function renderGitTextconv(filePath: string): Promise<string> {
     }
     if (currentLine.length > 0) {
       out.push(currentLine.join(" ").replace(/\s+/g, " ").trim());
+    }
+    if (page.images.length > 0 && totalChars >= 20) {
+      const imgDigest = sha256Hex(
+        JSON.stringify(page.images.map((im) => [Math.round(im.rect.x0), Math.round(im.rect.y0), im.lumaGrid])),
+      ).slice(0, 16);
+      out.push(`[Embedded Visuals: count=${page.images.length} digest=${imgDigest}]`);
     }
     out.push("");
   }

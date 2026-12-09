@@ -253,7 +253,47 @@ export async function exportRedlinePdf(
   const includeCoverSheet = options.includeCoverSheet ?? true;
   const includeDeletionAppendix = options.includeDeletionAppendix ?? true;
   const changedPagesOnly = options.changedPagesOnly ?? false;
-  const doc = await PDFDocument.load(pdfB);
+  const srcDoc = await PDFDocument.load(pdfB);
+  const totalOriginalPages = srcDoc.getPageCount();
+
+  // Collect all modified Document B pages AND any PARTIAL/UNREADABLE B pages requiring manual review (Astra #20).
+  const changedPagesB = new Set<number>();
+  const uncomparedPagesB = new Set<number>();
+  for (const f of report.findings) {
+    for (const box of f.boxesB) changedPagesB.add(box.page);
+    if (f.anchorB) changedPagesB.add(f.anchorB.page);
+  }
+  for (const cov of report.coverage) {
+    if (cov.side === "B" && (cov.status === "PARTIAL" || cov.status === "UNREADABLE")) {
+      uncomparedPagesB.add(cov.page);
+    }
+  }
+
+  // Astra #1: For changedPagesOnly, assemble into a brand-new PDFDocument copying ONLY retained pages
+  // so omitted pages' raw PDF objects & text streams are 100% absent from the serialized binary!
+  let doc: PDFDocument;
+  const pageByOriginalNum = new Map<number, PDFPage>();
+  if (changedPagesOnly) {
+    doc = await PDFDocument.create();
+    const retainedNums = [...new Set([...changedPagesB, ...uncomparedPagesB])]
+      .filter((p) => p >= 1 && p <= totalOriginalPages)
+      .sort((a, b) => a - b);
+    if (retainedNums.length > 0) {
+      const copied = await doc.copyPages(
+        srcDoc,
+        retainedNums.map((p) => p - 1),
+      );
+      copied.forEach((pg, idx) => {
+        doc.addPage(pg);
+        pageByOriginalNum.set(retainedNums[idx]!, pg);
+      });
+    }
+  } else {
+    doc = srcDoc;
+    doc.getPages().forEach((pg, idx) => {
+      pageByOriginalNum.set(idx + 1, pg);
+    });
+  }
 
   let bodyFont: PDFFont;
   let boldFont: PDFFont;
@@ -277,13 +317,8 @@ export async function exportRedlinePdf(
     monoFont = await doc.embedFont(StandardFonts.Courier);
   }
 
-  const originalPages = doc.getPages();
-  const changedPagesB = new Set<number>();
-
   // 1. Stamp semantic highlights, standard PDF markup annotations, and deletion seam markers.
   for (const f of report.findings) {
-    for (const box of f.boxesB) changedPagesB.add(box.page);
-    if (f.anchorB) changedPagesB.add(f.anchorB.page);
     const [r, g, b] = findingRgb(f);
     const review = options.reviewState?.[f.id];
     const noteBodyParts = [f.title];
@@ -303,7 +338,7 @@ export async function exportRedlinePdf(
 
     if (f.boxesB.length > 0) {
       f.boxesB.forEach((box, idx) => {
-        const page = originalPages[box.page - 1];
+        const page = pageByOriginalNum.get(box.page);
         if (!page) return;
         const pdfRect = viewportRectToPdfRect(page, box.rect);
         const [llx, lly, urx, ury] = pdfRect;
@@ -363,7 +398,7 @@ export async function exportRedlinePdf(
         }
       });
     } else if (f.anchorB) {
-      const page = originalPages[f.anchorB.page - 1];
+      const page = pageByOriginalNum.get(f.anchorB.page);
       if (page) {
         const seamRect = viewportRectToPdfRect(page, [
           f.anchorB.x0,
@@ -419,36 +454,34 @@ export async function exportRedlinePdf(
     }
   }
 
-  // 1b. Optional "Changed Pages Only" filter: stamp original page numbers on retained pages
-  // and strip untouched body pages before appending Deletion Appendix and Cover Sheet.
-  const keptBodyPagesCount = changedPagesOnly ? changedPagesB.size : originalPages.length;
+  // 1b. Stamp original page numbers (and manual-review warning on PARTIAL/UNREADABLE pages)
+  // onto retained pages when changedPagesOnly is active.
+  const keptBodyPagesCount = pageByOriginalNum.size;
   if (changedPagesOnly) {
-    for (let p = originalPages.length; p >= 1; p--) {
-      if (!changedPagesB.has(p)) {
-        doc.removePage(p - 1);
-      } else {
-        const keptPage = originalPages[p - 1]!;
-        const crop = keptPage.getCropBox();
-        const stamp = `Orig. Page ${p} of ${originalPages.length}`;
-        const stampW = stamp.length * 4.4 + 10;
-        const x = Math.max(crop.x + 8, crop.x + crop.width - stampW - 14);
-        const y = Math.max(crop.y + 8, crop.y + crop.height - 20);
-        keptPage.drawRectangle({
-          x,
-          y,
-          width: stampW,
-          height: 13,
-          color: rgb(0.06, 0.06, 0.06),
-          opacity: 0.85,
-        });
-        keptPage.drawText(encodePdfText(stamp, hasUnicodeFont), {
-          x: x + 5,
-          y: y + 3.5,
-          size: 7.2,
-          font: monoFont,
-          color: rgb(0.97, 0.96, 0.95),
-        });
-      }
+    for (const [origNum, keptPage] of pageByOriginalNum.entries()) {
+      const needsReview = uncomparedPagesB.has(origNum);
+      const crop = keptPage.getCropBox();
+      const stamp = needsReview
+        ? `Orig. Page ${origNum} of ${totalOriginalPages} · UNCOMPARED — REVIEW`
+        : `Orig. Page ${origNum} of ${totalOriginalPages}`;
+      const stampW = stamp.length * 4.4 + 10;
+      const x = Math.max(crop.x + 8, crop.x + crop.width - stampW - 14);
+      const y = Math.max(crop.y + 8, crop.y + crop.height - 20);
+      keptPage.drawRectangle({
+        x,
+        y,
+        width: stampW,
+        height: 13,
+        color: needsReview ? rgb(0.7, 0.36, 0.02) : rgb(0.06, 0.06, 0.06),
+        opacity: 0.9,
+      });
+      keptPage.drawText(encodePdfText(stamp, hasUnicodeFont), {
+        x: x + 5,
+        y: y + 3.5,
+        size: 7.2,
+        font: monoFont,
+        color: rgb(0.97, 0.96, 0.95),
+      });
     }
   }
 
@@ -572,7 +605,7 @@ export async function exportRedlinePdf(
       );
       cover.drawText(
         encodePdfText(
-          `Local zero-upload comparison  |  ${options.fileNameA ?? "v1.pdf"} (${report.summary.pagesA}p) → ${options.fileNameB ?? "v2.pdf"} (${report.summary.pagesB}p)${changedPagesOnly ? `  |  Changed Pages Only (${keptBodyPagesCount}/${originalPages.length}p)` : ""}  |  v${report.engine.version}`,
+          `Local zero-upload comparison  |  ${options.fileNameA ?? "v1.pdf"} (${report.summary.pagesA}p) → ${options.fileNameB ?? "v2.pdf"} (${report.summary.pagesB}p)${changedPagesOnly ? `  |  Changed Pages Only (${keptBodyPagesCount}/${totalOriginalPages}p)` : ""}  |  v${report.engine.version}`,
           hasUnicodeFont,
         ),
         {

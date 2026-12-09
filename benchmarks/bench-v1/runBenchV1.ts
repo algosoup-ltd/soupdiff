@@ -138,9 +138,10 @@ function findSoffice(): string | null {
 }
 
 function findRivalPython(): string | null {
+  // Astra #6: Never implicitly execute an untrusted binary from shared `/tmp`.
+  // Require explicit SOUPDIFF_RIVAL_PYTHON or a standard system/caller PATH Python.
   const cands = [
     process.env.SOUPDIFF_RIVAL_PYTHON,
-    "/tmp/soupdiff-rivals-venv/bin/python",
     "/opt/homebrew/bin/python3",
     "/usr/bin/python3",
   ].filter((x): x is string => Boolean(x));
@@ -148,6 +149,13 @@ function findRivalPython(): string | null {
     if (existsSync(c)) return c;
   }
   return null;
+}
+
+function getPeakRssMb(): number {
+  // Astra #21: Use OS process high-water mark (`maxRSS` in KiB across macOS/Linux in Node.js).
+  const ruMaxKb = typeof process.resourceUsage === "function" ? process.resourceUsage().maxRSS : 0;
+  const curMb = process.memoryUsage().rss / (1024 * 1024);
+  return Math.round(Math.max(ruMaxKb / 1024, curMb));
 }
 
 function makeRun(text: string, x0: number, y0: number, width?: number, fontSize = 11): TextRun {
@@ -262,10 +270,12 @@ async function main() {
        <w:p><w:r><w:t>1.4 Aggregate liability under this agreement shall not exceed £150,000.</w:t></w:r></w:p>`,
     );
 
+    // Astra #18: Score changed values cleanly so word-diff rivals isolating `30 -> 60`
+    // (without surrounding `"days"` context) receive fair credit alongside soupdiff.
     const contractGt: StrictGroundTruthEdit[] = [
       { id: "c-ins", label: "Inserted 1.0 Preamble", operation: "INSERT", afterPattern: "Preamble", pageB: 1, highRisk: false },
-      { id: "c-days", label: "30 days -> 60 days", operation: "REPLACE", beforePattern: "30\\s+days", afterPattern: "60\\s+days", pageA: 1, pageB: 1, highRisk: true },
-      { id: "c-modal", label: "shall notify -> shall not", beforePattern: "shall", afterPattern: "not", pageA: 1, pageB: 1, highRisk: true },
+      { id: "c-days", label: "30 -> 60 days", operation: "REPLACE", beforePattern: "\\b30\\b", afterPattern: "\\b60\\b", pageA: 1, pageB: 1, highRisk: true },
+      { id: "c-modal", label: "shall notify -> shall not", afterPattern: "\\bnot\\b", pageB: 1, highRisk: true },
       { id: "c-cap", label: "£500,000 -> £150,000", operation: "REPLACE", beforePattern: "500,000", afterPattern: "150,000", pageA: 1, pageB: 1, highRisk: true },
     ];
 
@@ -669,7 +679,14 @@ async function main() {
     }
 
     const agg = aggregateStrictScores(scores);
-    const peakRssMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
+    const scaleMaxRss = scaleBench ? Math.max(...scaleBench.points.map((p) => p.rssMb), 0) : 0;
+    const peakRssMb = Math.max(getPeakRssMb(), scaleMaxRss);
+    const partialRunReasons: string[] = [];
+    if (!soffice) partialRunReasons.push("soffice unavailable (LibreOffice tracks skipped)");
+    if (skipScale) partialRunReasons.push("SKIP_SCALE_BENCH=1");
+    if (redlineDocs.length === 0) partialRunReasons.push("RedlineBench holdout missing");
+    if (publicIdentities.length < 4) partialRunReasons.push("Public wild PDFs incomplete");
+    const isPartialRun = partialRunReasons.length > 0;
 
     const artifact = {
       schemaVersion: "1.0",
@@ -718,7 +735,7 @@ async function main() {
     const md = [
       "# `soupdiff-bench` v1.0 — Verified Multi-Track Benchmark Report",
       "",
-      `> Generated mechanically from \`benchmarks/bench-v1/runBenchV1.ts\` on ${artifact.generatedAt.slice(0, 10)}. Peak Node RSS across all tracks (including 1,000-page stress run): **${peakRssMb} MB**. LibreOffice headless typesetting: **${soffice ? "enabled" : "unavailable"}**.`,
+      `> Generated mechanically from \`benchmarks/bench-v1/runBenchV1.ts\` on ${artifact.generatedAt.slice(0, 10)}. Process Peak High-Water RSS: **${peakRssMb} MB**. LibreOffice headless typesetting: **${soffice ? "enabled" : "unavailable"}**.${isPartialRun ? ` **PARTIAL RUN:** ${partialRunReasons.join("; ")}.` : " **FULL 4-TRACK RUN.**"}`,
       "",
       "## Track 1 — Strict 1-to-1 Multi-Format Suite & Head-to-Head OSS Rivals",
       "",
@@ -743,9 +760,9 @@ async function main() {
         ? [
             "## Track 2 — Zero-Shot Real Attorney Holdout (`Crosby–micro1 RedlineBench`, CC-BY-4.0)",
             "",
-            "Unseen real attorney-negotiated SaaS & Professional Services Word contracts (`huggingface.co/datasets/crosbylegal/RedlineBench`) converted cleanly via LibreOffice with **zero per-corpus tuning**. Ground-truth edit anchors are extracted directly from upstream OOXML `<w:ins>` / `<w:del>` Track Changes, completely independent of `soupdiff`.",
+            "Unseen real attorney-negotiated SaaS & Professional Services Word contracts (`huggingface.co/datasets/crosbylegal/RedlineBench`) converted cleanly via LibreOffice with **zero per-corpus tuning**. Ground-truth edit anchors are extracted per-occurrence directly from upstream OOXML `<w:ins>` / `<w:del>` Track Changes and scored with **side-aware localized matching** (`DEL` must match inside a single finding/hunk's `beforeText`; `INS` inside `afterText`; 1-to-1 occurrence consumption).",
             "",
-            "| Scenario | Pages | Attorney Edited Paras (Anchors) | `soupdiff v1.0` Recall (Findings · Margins · Time) | `pdftotext` | `PyMuPDF` | `JoshData/pdf-diff` | `diff-pdf` |",
+            "| Scenario | Pages | Attorney Edited Paras (Side-Aware Anchors) | `soupdiff v1.0` Side-Aware Recall (Findings · Margins · Time) | `pdftotext` | `PyMuPDF` | `JoshData/pdf-diff` | `diff-pdf` |",
             "|---|---|---:|---|---|---|---|---|",
             ...rbRows,
             "",
@@ -783,18 +800,37 @@ async function main() {
     writeFileSync(join(rootDir, "benchmarks/BENCHMARK.md"), `${md}\n`, "utf8");
     console.log(md);
 
+    // Astra #19: Strict per-track gate — fail closed if any required track or score collapses!
     const failedStatus = scores.filter((s) => !s.statusCorrect);
+    const scaleFailures = scaleBench
+      ? scaleBench.points.filter((p) => p.buriedEditsRecovered < p.buriedEditsTotal || p.status !== "OK")
+      : [];
+    const h2hSoup = headToHeadSummary.soupdiff;
+    const redlineRecallFailed = redlineDocs.some((d) => d.soupdiff.anchorRecall < 0.85);
+    const requireFullTracks = process.env.ALLOW_PARTIAL_BENCH !== "1" && !skipScale;
+
     if (
       agg.falseCleanDocs > 0 ||
       failedStatus.length > 0 ||
       agg.f1 < 0.95 ||
+      !h2hSoup ||
+      h2hSoup.f1 < 0.95 ||
+      !h2hSoup.scannedGuardPassed ||
       dedupRes.finalSlideCount !== 3 ||
-      (scaleBench && scaleBench.budgetGateStatus !== "BUDGET_EXCEEDED")
+      scaleFailures.length > 0 ||
+      redlineRecallFailed ||
+      (scaleBench && scaleBench.budgetGateStatus !== "BUDGET_EXCEEDED") ||
+      (requireFullTracks && (publicIdentities.length < 4 || (soffice && redlineDocs.length === 0)))
     ) {
       console.error("SOUPDIFF_BENCH_V1_GATE_FAILED", {
         falseCleanDocs: agg.falseCleanDocs,
         failedStatus: failedStatus.map((s) => s.docId),
-        f1: agg.f1,
+        controlledF1: agg.f1,
+        h2hF1: h2hSoup?.f1,
+        scaleFailures,
+        redlineRecallFailed,
+        publicIdentitiesCount: publicIdentities.length,
+        redlineDocsCount: redlineDocs.length,
       });
       process.exit(1);
     }

@@ -123,9 +123,10 @@ async function rasterisePageToPng(
 ): Promise<string> {
   const prefix = join(workDir, `page-${pageNum}`);
   try {
+    // Astra #14: Use -cropbox so rasterised pixels match PDF.js & RedlinePdfExporter's visible CropBox.
     await execFileAsync(
       "pdftoppm",
-      ["-png", "-r", String(dpi), "-f", String(pageNum), "-l", String(pageNum), pdfPath, prefix],
+      ["-png", "-cropbox", "-r", String(dpi), "-f", String(pageNum), "-l", String(pageNum), pdfPath, prefix],
       { signal },
     );
     const files = await readdir(workDir);
@@ -152,6 +153,7 @@ async function rasterisePageToPng(
         "-q",
         "-dNOPAUSE",
         "-dBATCH",
+        "-dUseCropBox",
         "-sDEVICE=png16m",
         `-r${dpi}`,
         `-dFirstPage=${pageNum}`,

@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef } from "react";
 import {
   extractDocxLogicalDocument,
+  type LogicalBlock,
+  type PageBox,
   type PdfRedlineReport,
   type RedlineFinding,
 } from "@algosoup/soupdiff";
@@ -15,19 +17,50 @@ export interface DocxStructuredPaneProps {
   onSelectFinding?: (id: string) => void;
 }
 
-function findMatchingFinding(
-  text: string,
+function boxOverlapsBlock(box: PageBox, block: LogicalBlock): boolean {
+  const [bx0, by0, bx1, by1] = box.rect;
+  if (block.kind === "paragraph") {
+    return block.spans.some(
+      (s) =>
+        s.pageIndex + 1 === box.page &&
+        bx1 >= s.rect.x0 - 2 &&
+        bx0 <= s.rect.x1 + 2 &&
+        by1 >= s.rect.y0 - 2 &&
+        by0 <= s.rect.y1 + 2,
+    );
+  }
+  const allCells = [
+    ...(block.headerRow?.cells ?? []),
+    ...block.rows.flatMap((r) => r.cells),
+  ];
+  return allCells.some(
+    (c) =>
+      c.pageIndex + 1 === box.page &&
+      bx1 >= c.rect.x0 - 2 &&
+      bx0 <= c.rect.x1 + 2 &&
+      by1 >= c.rect.y0 - 2 &&
+      by0 <= c.rect.y1 + 2,
+  );
+}
+
+/**
+ * Matches EVERY finding associated with a Word block using side-specific synthetic geometry
+ * boxes (Astra #11) so repeated clauses highlight only the modified occurrence and multi-edit
+ * tables retain every selectable finding badge.
+ */
+function findMatchingFindingsForBlock(
+  block: LogicalBlock,
   side: "A" | "B",
   findings: RedlineFinding[],
-): RedlineFinding | undefined {
-  const hay = text.toLowerCase();
-  return findings.find((f) => {
-    const needle = (side === "A" ? f.beforeText : f.afterText)?.trim().toLowerCase();
-    if (needle && needle.length >= 3 && hay.includes(needle)) return true;
-    const alt = (side === "A" ? f.afterText : f.beforeText)?.trim().toLowerCase();
-    if (!needle && alt && alt.length >= 6 && hay.includes(alt)) return true;
-    return false;
-  });
+): RedlineFinding[] {
+  const hits: RedlineFinding[] = [];
+  for (const f of findings) {
+    const boxes = side === "A" ? f.boxesA : f.boxesB;
+    if (boxes.some((b) => boxOverlapsBlock(b, block))) {
+      hits.push(f);
+    }
+  }
+  return hits;
 }
 
 /**
@@ -57,23 +90,19 @@ export function DocxStructuredPane({
     report && (report.status === "OK" || report.status === "PARTIAL") ? report.findings : [];
 
   const matchedMap = useMemo(() => {
-    const map = new Map<string, RedlineFinding>();
+    const map = new Map<string, RedlineFinding[]>();
     if (!doc) return map;
     for (const block of doc.blocks) {
-      const fullText =
-        block.kind === "paragraph"
-          ? block.text
-          : `${block.headers.join(" ")} ${block.rows.map((r) => r.cells.map((c) => c.text).join(" ")).join(" ")}`;
-      const hit = findMatchingFinding(fullText, side, findings);
-      if (hit) map.set(block.id, hit);
+      const hits = findMatchingFindingsForBlock(block, side, findings);
+      if (hits.length > 0) map.set(block.id, hits);
     }
     return map;
   }, [doc, side, findings]);
 
   useEffect(() => {
     if (!selectedFindingId) return;
-    for (const [blockId, f] of matchedMap.entries()) {
-      if (f.id === selectedFindingId) {
+    for (const [blockId, list] of matchedMap.entries()) {
+      if (list.some((f) => f.id === selectedFindingId)) {
         blockRefs.current.get(blockId)?.scrollIntoView({ behavior: "smooth", block: "center" });
         break;
       }
@@ -135,12 +164,16 @@ export function DocxStructuredPane({
             </div>
           ) : (
             doc.blocks.map((block) => {
-              const hit = matchedMap.get(block.id);
-              const isSelected = Boolean(hit && hit.id === selectedFindingId);
-              const highlightStyle = hit
+              const hits = matchedMap.get(block.id) ?? [];
+              const primaryHit =
+                hits.find((h) => h.id === selectedFindingId) ??
+                hits.find((h) => h.severity === "HIGH") ??
+                hits[0];
+              const isSelected = Boolean(selectedFindingId && hits.some((h) => h.id === selectedFindingId));
+              const highlightStyle = primaryHit
                 ? {
                     background:
-                      hit.severity === "HIGH"
+                      primaryHit.severity === "HIGH"
                         ? "var(--sd-high-bg)"
                         : side === "A"
                           ? "var(--sd-del-bg)"
@@ -148,7 +181,7 @@ export function DocxStructuredPane({
                     borderLeft: `3px solid ${
                       isSelected
                         ? "var(--sd-ink)"
-                        : hit.severity === "HIGH"
+                        : primaryHit.severity === "HIGH"
                           ? "var(--sd-high)"
                           : side === "A"
                             ? "var(--sd-del)"
@@ -167,7 +200,7 @@ export function DocxStructuredPane({
                     if (node) blockRefs.current.set(block.id, node);
                     else blockRefs.current.delete(block.id);
                   }}
-                  onClick={() => hit && onSelectFinding?.(hit.id)}
+                  onClick={() => primaryHit && onSelectFinding?.(primaryHit.id)}
                   style={{
                     margin: 0,
                     fontSize: "13px",
@@ -176,14 +209,23 @@ export function DocxStructuredPane({
                     ...highlightStyle,
                   }}
                 >
-                  {hit && (
+                  {hits.map((h) => (
                     <span
-                      className={`sd-badge ${hit.severity === "HIGH" ? "sd-badge-high" : "sd-badge-neutral"}`}
-                      style={{ marginRight: "8px", fontSize: "9.5px" }}
+                      key={h.id}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectFinding?.(h.id);
+                      }}
+                      className={`sd-badge ${h.severity === "HIGH" ? "sd-badge-high" : "sd-badge-neutral"}`}
+                      style={{
+                        marginRight: "6px",
+                        fontSize: "9.5px",
+                        outline: h.id === selectedFindingId ? "1.5px solid var(--sd-ink)" : undefined,
+                      }}
                     >
-                      #{hit.displayIndex} {hit.severity}
+                      #{h.displayIndex} {h.severity}
                     </span>
-                  )}
+                  ))}
                   {block.text}
                 </p>
               ) : (
@@ -193,31 +235,46 @@ export function DocxStructuredPane({
                     if (node) blockRefs.current.set(block.id, node);
                     else blockRefs.current.delete(block.id);
                   }}
-                  onClick={() => hit && onSelectFinding?.(hit.id)}
+                  onClick={() => primaryHit && onSelectFinding?.(primaryHit.id)}
                   style={{
                     overflowX: "auto",
-                    border: `1px solid ${hit ? "var(--sd-high-border)" : "var(--sd-hairline)"}`,
+                    border: `1px solid ${primaryHit ? "var(--sd-high-border)" : "var(--sd-hairline)"}`,
                     borderRadius: "6px",
                     boxShadow: isSelected ? "0 0 0 2px var(--sd-ink)" : undefined,
-                    cursor: hit && onSelectFinding ? "pointer" : "default",
+                    cursor: primaryHit && onSelectFinding ? "pointer" : "default",
                   }}
                 >
-                  {hit && (
+                  {hits.length > 0 && (
                     <div
                       style={{
                         padding: "5px 9px",
                         background: "var(--sd-high-bg)",
                         borderBottom: "1px solid var(--sd-high-border)",
                         display: "flex",
+                        flexWrap: "wrap",
                         alignItems: "center",
-                        gap: "7px",
+                        gap: "6px",
                         fontSize: "11px",
                       }}
                     >
-                      <span className={`sd-badge ${hit.severity === "HIGH" ? "sd-badge-high" : "sd-badge-neutral"}`} style={{ fontSize: "9.5px" }}>
-                        #{hit.displayIndex} {hit.severity}
-                      </span>
-                      <span className="sd-mono" style={{ color: "var(--sd-ink)" }}>{hit.title}</span>
+                      {hits.map((h) => (
+                        <button
+                          key={h.id}
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectFinding?.(h.id);
+                          }}
+                          className={`sd-badge ${h.severity === "HIGH" ? "sd-badge-high" : "sd-badge-neutral"}`}
+                          style={{
+                            fontSize: "9.5px",
+                            cursor: "pointer",
+                            outline: h.id === selectedFindingId ? "1.5px solid var(--sd-ink)" : undefined,
+                          }}
+                        >
+                          #{h.displayIndex} {h.title.slice(0, 48)}
+                        </button>
+                      ))}
                     </div>
                   )}
                   <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>

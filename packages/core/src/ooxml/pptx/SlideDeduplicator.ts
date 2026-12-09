@@ -75,6 +75,15 @@ export function isIncrementalBuildUpPair(prev: SlideModel, next: SlideModel): bo
     if (!nextMedia.has(hash)) return false;
   }
 
+  // Astra #4: Refuse automatic deduplication if the predecessor carries any non-text diagram,
+  // arrow, connector, or picture geometry whose exact preservation cannot be verified in `next`.
+  if (prev.nonTextDrawings.length > 0) {
+    const nextDrawings = new Set(next.nonTextDrawings);
+    for (const dHash of prev.nonTextDrawings) {
+      if (!nextDrawings.has(dHash)) return false;
+    }
+  }
+
   const prevLines = prev.shapes
     .flatMap((s) => s.lines.map((l) => l.text.replace(/\s+/g, " ").trim().toLowerCase()))
     .filter(Boolean);

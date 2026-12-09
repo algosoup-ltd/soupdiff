@@ -276,9 +276,24 @@ describe("I3 & Wave 2 — CLI Exit Codes, Policy/Batch/CSV, Paginated MCP & Path
       expect(textconv.code).toBe(0);
       expect(textconv.stdout).toContain("--- Page 1 ---");
 
-      // Live local Node OCR (--ocr auto) against image-only scanned PDFs
+      // Astra R3 #3: textconv on scanned PDFs emits distinct UNREPRESENTED_SCAN_PAGE digests!
       const scanA = resolve(samplesDir, "scanned-exhibit-v1.pdf");
       const scanB = resolve(samplesDir, "scanned-exhibit-v2.pdf");
+      const tcScanA = await runCli(["textconv", scanA]);
+      const tcScanB = await runCli(["textconv", scanB]);
+      expect(tcScanA.code).toBe(0);
+      expect(tcScanA.stdout).toContain("UNREPRESENTED_SCAN_PAGE");
+      expect(tcScanA.stdout).not.toBe(tcScanB.stdout);
+
+      // Astra R3 #15: batch folder mode refuses unsupported --html / --markdown with exit 64
+      const dirA = join(dir, "dA");
+      const dirB = join(dir, "dB");
+      await Promise.all([mkdir(dirA), mkdir(dirB)]);
+      const batchBadHtml = await runCli([dirA, dirB, "--html", join(dir, "bad.html")]);
+      expect(batchBadHtml.code).toBe(64);
+      expect(batchBadHtml.stderr).toContain("not yet supported in batch");
+
+      // Live local Node OCR (--ocr auto) against image-only scanned PDFs
       const ocrRun = await runCli([scanA, scanB, "--ocr", "auto", "--json"]);
       // Scanned exhibit has real edits (GBP 50,000 -> GBP 75,000, shall -> shall not)
       expect([1, 2]).toContain(ocrRun.code);

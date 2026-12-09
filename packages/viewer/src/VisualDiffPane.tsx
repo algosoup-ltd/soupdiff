@@ -135,24 +135,27 @@ export function VisualDiffPane({
       const pA = pageNum <= dA!.numPages ? await dA!.getPage(pageNum) : null;
       const pB = pageNum <= dB!.numPages ? await dB!.getPage(pageNum) : null;
       if (cancelled) return;
+      if (!pA && !pB) return;
 
-      const refPage = pB ?? pA;
-      if (!refPage) return;
-      const cssVp = refPage.getViewport({ scale: zoom });
-      const renderVp = refPage.getViewport({ scale: zoom * dpr });
-      const cssW = Math.round(cssVp.width);
-      const cssH = Math.round(cssVp.height);
-      setCanvasCssSize({ w: cssW, h: cssH });
+      // Astra #12: Size shared visual stage to the UNION of both page viewports so a landscape
+      // baseline paired with a narrower portrait revision never clips baseline-only content!
+      const cssVpA = pA ? pA.getViewport({ scale: zoom }) : null;
+      const cssVpB = pB ? pB.getViewport({ scale: zoom }) : null;
+      const unionCssW = Math.round(Math.max(cssVpA?.width ?? 0, cssVpB?.width ?? 0));
+      const unionCssH = Math.round(Math.max(cssVpA?.height ?? 0, cssVpB?.height ?? 0));
+      const unionRenderW = Math.round(unionCssW * dpr);
+      const unionRenderH = Math.round(unionCssH * dpr);
+      setCanvasCssSize({ w: unionCssW, h: unionCssH });
 
       const drawOne = async (
         page: pdfjsLib.PDFPageProxy | null,
         canvas: HTMLCanvasElement,
         missingLabel: string,
       ) => {
-        canvas.width = Math.round(renderVp.width);
-        canvas.height = Math.round(renderVp.height);
-        canvas.style.width = `${cssW}px`;
-        canvas.style.height = `${cssH}px`;
+        canvas.width = unionRenderW;
+        canvas.height = unionRenderH;
+        canvas.style.width = `${unionCssW}px`;
+        canvas.style.height = `${unionCssH}px`;
         const ctx = canvas.getContext("2d");
         if (!ctx) return;
         ctx.fillStyle = "#ffffff";

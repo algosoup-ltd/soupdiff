@@ -55,12 +55,43 @@ async function pdfToLogicalDocument(
   allUnreadable: boolean;
 }> {
   const extractor = options.extractor ?? new PdfJsExtractor();
-  const geom = await extractor.extract(bytes, {
+  let geom = await extractor.extract(bytes, {
     password: side === "A" ? options.passwords?.a : options.passwords?.b,
     signal: options.signal,
     maxPages: options.limits?.maxPages,
   });
-  const cov = evaluateDocumentCoverage(geom, side);
+  let cov = evaluateDocumentCoverage(geom, side);
+
+  // Astra #13: Wire selective PDF-side OCR into cross-format DOCX <-> scanned PDF comparisons!
+  const ocrMode = options.ocrMode ?? "off";
+  if (ocrMode !== "off" && options.ocrAdapter) {
+    const targetIndices =
+      ocrMode === "force"
+        ? geom.pages.map((p) => p.pageIndex)
+        : cov.unreadablePageIndices;
+    if (targetIndices.length > 0 && !options.signal?.aborted) {
+      const ocrMap = await options.ocrAdapter.ocrPages(bytes, targetIndices, {
+        lang: options.ocrLang ?? "eng",
+        dpi: options.ocrDpi ?? 144,
+        signal: options.signal,
+      });
+      geom = {
+        ...geom,
+        pages: geom.pages.map((p) => {
+          const ocrPage = ocrMap.get(p.pageIndex);
+          if (!ocrPage) return p;
+          return {
+            ...p,
+            runs: ocrPage.runs,
+            extractor: "tesseract-ocr" as const,
+            ocrMetadata: ocrPage.ocrMetadata,
+          };
+        }),
+      };
+      cov = evaluateDocumentCoverage(geom, side);
+    }
+  }
+
   const unreadableSet = new Set(cov.unreadablePageIndices);
   const readablePages = geom.pages.filter((p) => !unreadableSet.has(p.pageIndex));
 

@@ -316,18 +316,84 @@ export function SlideDeckDiffPane({
 }: SlideDeckDiffPaneProps) {
   const deckA = useMemo(() => extractPptxDeck(pptxA), [pptxA]);
   const deckB = useMemo(() => extractPptxDeck(pptxB), [pptxB]);
-  const rowRefs = useRef<Map<number, HTMLDivElement>>(new Map());
-  const maxSlides = Math.max(deckA.slides.length, deckB.slides.length);
+  const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
 
-  // Smoothly scroll the relevant slide row into view when a finding is clicked in FindingsSidebar.
+  // Astra #10: Build slide alignment rows from core's matched slide pairs (report.syncAnchors)
+  // plus unmatched inserted/deleted slides, so a middle slide insertion never shifts downstream pairs!
+  const alignedRows = useMemo(() => {
+    const byNumA = new Map(deckA.slides.map((s) => [s.slideNumber, s]));
+    const byNumB = new Map(deckB.slides.map((s) => [s.slideNumber, s]));
+    const anchors = report.syncAnchors
+      .filter((a) => byNumA.has(a.pageA) && byNumB.has(a.pageB))
+      .sort((x, y) => x.pageB - y.pageB || x.pageA - y.pageA);
+
+    if (anchors.length === 0) {
+      const n = Math.max(deckA.slides.length, deckB.slides.length);
+      return Array.from({ length: n }, (_, i) => ({
+        key: `idx-${i}`,
+        slideA: deckA.slides[i],
+        slideB: deckB.slides[i],
+      }));
+    }
+
+    const rows: Array<{ key: string; slideA?: SlideModel; slideB?: SlideModel }> = [];
+    const usedA = new Set<number>();
+    const usedB = new Set<number>();
+    let curA = 1;
+    let curB = 1;
+
+    for (const anc of anchors) {
+      if (usedA.has(anc.pageA) || usedB.has(anc.pageB)) continue;
+      while (curA < anc.pageA) {
+        if (!usedA.has(curA) && byNumA.has(curA)) {
+          rows.push({ key: `del-${curA}`, slideA: byNumA.get(curA) });
+          usedA.add(curA);
+        }
+        curA++;
+      }
+      while (curB < anc.pageB) {
+        if (!usedB.has(curB) && byNumB.has(curB)) {
+          rows.push({ key: `ins-${curB}`, slideB: byNumB.get(curB) });
+          usedB.add(curB);
+        }
+        curB++;
+      }
+      rows.push({
+        key: `pair-${anc.pageA}-${anc.pageB}`,
+        slideA: byNumA.get(anc.pageA),
+        slideB: byNumB.get(anc.pageB),
+      });
+      usedA.add(anc.pageA);
+      usedB.add(anc.pageB);
+      curA = Math.max(curA, anc.pageA + 1);
+      curB = Math.max(curB, anc.pageB + 1);
+    }
+
+    for (const sA of deckA.slides) {
+      if (!usedA.has(sA.slideNumber)) rows.push({ key: `del-tail-${sA.slideNumber}`, slideA: sA });
+    }
+    for (const sB of deckB.slides) {
+      if (!usedB.has(sB.slideNumber)) rows.push({ key: `ins-tail-${sB.slideNumber}`, slideB: sB });
+    }
+    return rows;
+  }, [deckA.slides, deckB.slides, report.syncAnchors]);
+
+  // Smoothly scroll the relevant aligned slide row into view when a finding is clicked in FindingsSidebar.
   useEffect(() => {
     if (!selectedFindingId) return;
     const f = report.findings.find((item) => item.id === selectedFindingId);
     if (!f) return;
-    const targetSlide = f.boxesB[0]?.page ?? f.boxesA[0]?.page;
-    if (!targetSlide) return;
-    rowRefs.current.get(targetSlide)?.scrollIntoView({ behavior: "smooth", block: "center" });
-  }, [selectedFindingId, report.findings]);
+    const targetB = f.boxesB[0]?.page;
+    const targetA = f.boxesA[0]?.page;
+    const row = alignedRows.find(
+      (r) =>
+        (targetB !== undefined && r.slideB?.slideNumber === targetB) ||
+        (targetA !== undefined && r.slideA?.slideNumber === targetA),
+    );
+    if (row) {
+      rowRefs.current.get(row.key)?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, [selectedFindingId, report.findings, alignedRows]);
 
   const handleDownloadDedup = () => {
     const res = deduplicatePptx(pptxB);
@@ -390,16 +456,15 @@ export function SlideDeckDiffPane({
           gap: "16px",
         }}
       >
-        {Array.from({ length: maxSlides }, (_, idx) => {
-          const slideNum = idx + 1;
-          const sA = deckA.slides[idx];
-          const sB = deckB.slides[idx];
+        {alignedRows.map((row) => {
+          const sA = row.slideA;
+          const sB = row.slideB;
           return (
             <div
-              key={idx}
+              key={row.key}
               ref={(node) => {
-                if (node) rowRefs.current.set(slideNum, node);
-                else rowRefs.current.delete(slideNum);
+                if (node) rowRefs.current.set(row.key, node);
+                else rowRefs.current.delete(row.key);
               }}
               style={{
                 display: "grid",
@@ -431,7 +496,7 @@ export function SlideDeckDiffPane({
                       background: "var(--sd-paper)",
                     }}
                   >
-                    Slide {slideNum} added in v2 (absent from v1)
+                    Slide {sB?.slideNumber ?? "?"} added in v2 (absent from v1)
                   </div>
                 )}
               </div>
@@ -456,7 +521,7 @@ export function SlideDeckDiffPane({
                       background: "var(--sd-del-bg)",
                     }}
                   >
-                    Slide {slideNum} removed in v2
+                    Slide {sA?.slideNumber ?? "?"} removed in v2
                   </div>
                 )}
               </div>
