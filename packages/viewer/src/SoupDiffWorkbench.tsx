@@ -2,9 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   detectDocumentFormat,
   exportRedlinePdf,
+  formatDeparturesMarkdown,
+  formatOfflineHtmlReport,
   type PdfRedlineReport,
   type RedlineFinding,
   type ReviewDecision,
+  type ReviewSidecarFile,
 } from "@algosoup/soupdiff";
 import { ComparisonBar } from "./ComparisonBar.js";
 import {
@@ -17,6 +20,7 @@ import { PdfCanvasPane, type LayoutMode, type ViewMode } from "./PdfCanvasPane.j
 import { runLocalBrowserOcr } from "./runLocalBrowserOcr.js";
 import { SlideDeckDiffPane } from "./SlideDeckDiffPane.js";
 import { useDiffWorker } from "./useDiffWorker.js";
+import { VisualDiffPane, type VisualSubMode } from "./VisualDiffPane.js";
 
 export interface SoupDiffWorkbenchProps {
   pdfA: Uint8Array | null;
@@ -29,7 +33,7 @@ export interface SoupDiffWorkbenchProps {
   report?: PdfRedlineReport | null;
   /** Optional portable per-finding review state keyed by deterministic v1 finding IDs (#8). */
   reviewState?: Record<string, ReviewDecision>;
-  onReviewChange?: (findingId: string, decision: ReviewDecision) => void;
+  onReviewChange?: (findingId: string, decision: ReviewDecision | null) => void;
   /** Optional local base URL serving Tesseract worker/WASM/traineddata for 100% offline browser OCR. */
   ocrAssetBaseUrl?: string;
   onReplaceFile?: (side: "A" | "B", file: File) => void;
@@ -93,7 +97,8 @@ export function SoupDiffWorkbench({
   theme = "paper",
   createWorker,
   report: controlledReport,
-  reviewState,
+  reviewState: controlledReviewState,
+  onReviewChange: controlledOnReviewChange,
   ocrAssetBaseUrl,
   onReplaceFile,
   sidebarFooterSlot,
@@ -115,8 +120,15 @@ export function SoupDiffWorkbench({
   const liveFormatA = useMemo(() => (pdfA ? detectDocumentFormat(pdfA) : null), [pdfA]);
   const liveFormatB = useMemo(() => (pdfB ? detectDocumentFormat(pdfB) : null), [pdfB]);
   const isPptxMode = liveFormatA === "pptx" && liveFormatB === "pptx" && Boolean(pdfA && pdfB);
+  const isPdfPair = liveFormatA === "pdf" && liveFormatB === "pdf";
 
   const [viewMode, setViewMode] = useState<ViewMode>("reflow");
+  const [visualSubMode, setVisualSubMode] = useState<VisualSubMode>("xor");
+  const [changedPagesOnly, setChangedPagesOnly] = useState<boolean>(false);
+  const [copiedDepartures, setCopiedDepartures] = useState<boolean>(false);
+  const [localReviewState, setLocalReviewState] = useState<Record<string, ReviewDecision>>({});
+  const [reviewImportError, setReviewImportError] = useState<string | null>(null);
+  const effectiveReviewState = controlledReviewState ?? localReviewState;
   const [layoutMode, setLayoutMode] = useState<LayoutMode>(() =>
     typeof window !== "undefined" && window.innerWidth < 1280 ? "unified" : "side-by-side",
   );
@@ -197,7 +209,7 @@ export function SoupDiffWorkbench({
     }
   }, []);
 
-  // Reset selection and any prior local OCR override cleanly when a new pair loads.
+  // Reset selection, local triage state, and any prior local OCR override cleanly when a new pair loads.
   useEffect(() => {
     ocrRunIdRef.current++;
     setOcrReport(null);
@@ -205,6 +217,8 @@ export function SoupDiffWorkbench({
     setOcrStageLabel("");
     setOcrProgress(0);
     setOcrError(null);
+    setLocalReviewState({});
+    setReviewImportError(null);
     setSelectedFindingId(null);
     setHoveredFindingId(null);
     setPixelStats(null);
@@ -328,13 +342,102 @@ export function SoupDiffWorkbench({
     [effectiveReport, jumpToFinding],
   );
 
+  const handleReviewChange = useCallback(
+    (findingId: string, decision: ReviewDecision | null) => {
+      if (controlledOnReviewChange) {
+        controlledOnReviewChange(findingId, decision);
+        return;
+      }
+      setLocalReviewState((prev) => {
+        const next = { ...prev };
+        if (decision === null) delete next[findingId];
+        else next[findingId] = decision;
+        return next;
+      });
+    },
+    [controlledOnReviewChange],
+  );
+
+  const handleExportReviewSidecar = useCallback(() => {
+    if (!effectiveReport) return;
+    const payload: ReviewSidecarFile = {
+      schemaVersion: "1.0",
+      docAHash: effectiveReport.docAHash,
+      docBHash: effectiveReport.docBHash,
+      reviews: effectiveReviewState,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${fileNameB.replace(/\.[^.]+$/, "")}.soupdiff-review.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [effectiveReport, effectiveReviewState, fileNameB]);
+
+  const handleImportReviewSidecar = useCallback(
+    async (file: File) => {
+      setReviewImportError(null);
+      if (!effectiveReport) return;
+      try {
+        const parsed = JSON.parse(await file.text()) as ReviewSidecarFile;
+        if (
+          parsed.schemaVersion !== "1.0" ||
+          parsed.docAHash !== effectiveReport.docAHash ||
+          parsed.docBHash !== effectiveReport.docBHash
+        ) {
+          setReviewImportError("Sidecar hash mismatch — belongs to a different document pair.");
+          return;
+        }
+        if (controlledOnReviewChange) {
+          for (const [fid, dec] of Object.entries(parsed.reviews ?? {})) {
+            controlledOnReviewChange(fid, dec);
+          }
+        } else {
+          setLocalReviewState(parsed.reviews ?? {});
+        }
+      } catch (err) {
+        setReviewImportError(err instanceof Error ? err.message : "Invalid review JSON file.");
+      }
+    },
+    [effectiveReport, controlledOnReviewChange],
+  );
+
+  const handleCopyDepartures = useCallback(async () => {
+    if (!effectiveReport) return;
+    const md = formatDeparturesMarkdown(effectiveReport, {
+      fileNameA,
+      fileNameB,
+      reviewState: effectiveReviewState,
+    });
+    await navigator.clipboard?.writeText(md).catch(() => undefined);
+    setCopiedDepartures(true);
+    window.setTimeout(() => setCopiedDepartures(false), 1800);
+  }, [effectiveReport, fileNameA, fileNameB, effectiveReviewState]);
+
+  const handleExportHtml = useCallback(() => {
+    if (!effectiveReport) return;
+    const html = formatOfflineHtmlReport(effectiveReport, {
+      fileNameA,
+      fileNameB,
+      reviewState: effectiveReviewState,
+    });
+    const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `soupdiff-report-${fileNameB.replace(/\.[^.]+$/, "")}.html`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [effectiveReport, fileNameA, fileNameB, effectiveReviewState]);
+
   const handleExportJson = useCallback(() => {
     if (!effectiveReport) return;
     const blob = new Blob([JSON.stringify(effectiveReport, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `soupdiff-${fileNameA.replace(/\.pdf$/i, "")}-vs-${fileNameB.replace(/\.pdf$/i, "")}.json`;
+    a.download = `soupdiff-${fileNameA.replace(/\.[^.]+$/, "")}-vs-${fileNameB.replace(/\.[^.]+$/, "")}.json`;
     a.click();
     URL.revokeObjectURL(url);
   }, [effectiveReport, fileNameA, fileNameB]);
@@ -352,9 +455,10 @@ export function SoupDiffWorkbench({
     try {
       const redlineBytes = await exportRedlinePdf(pdfB, effectiveReport, {
         includeCoverSheet: true,
+        changedPagesOnly,
         fileNameA,
         fileNameB,
-        reviewState,
+        reviewState: effectiveReviewState,
       });
       const copy = new Uint8Array(redlineBytes.byteLength);
       copy.set(redlineBytes);
@@ -362,13 +466,13 @@ export function SoupDiffWorkbench({
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `soupdiff-redline-${fileNameB.replace(/\.pdf$/i, "")}.pdf`;
+      a.download = `soupdiff-redline-${changedPagesOnly ? "changed-only-" : ""}${fileNameB.replace(/\.pdf$/i, "")}.pdf`;
       a.click();
       URL.revokeObjectURL(url);
     } finally {
       setIsExportingPdf(false);
     }
-  }, [effectiveReport, pdfB, fileNameA, fileNameB]);
+  }, [effectiveReport, pdfB, fileNameA, fileNameB, changedPagesOnly, effectiveReviewState]);
 
   const handlePixelStats = useCallback((redPages: number, totalPages: number) => {
     setPixelStats({ redPages, totalPages });
@@ -390,8 +494,11 @@ export function SoupDiffWorkbench({
         report={effectiveReport}
         viewMode={viewMode}
         onChangeViewMode={handleChangeViewMode}
+        visualSubMode={visualSubMode}
+        onChangeVisualSubMode={setVisualSubMode}
         layoutMode={layoutMode}
         onChangeLayoutMode={handleChangeLayoutMode}
+        isPdfPair={isPdfPair}
         syncScroll={syncScroll}
         onToggleSyncScroll={() => setSyncScroll((s) => !s)}
         showConnectors={showConnectors}
@@ -401,16 +508,29 @@ export function SoupDiffWorkbench({
         onZoomChange={setZoom}
         onUploadFile={(side, file) => onReplaceFile?.(side, file)}
         onExportJson={handleExportJson}
+        onCopyDepartures={handleCopyDepartures}
+        copiedDepartures={copiedDepartures}
+        onExportHtml={handleExportHtml}
+        changedPagesOnly={changedPagesOnly}
+        onToggleChangedPagesOnly={() => setChangedPagesOnly((v) => !v)}
         onExportRedlinePdf={handleExportRedlinePdf}
         isExportingPdf={isExportingPdf}
       />
 
       <div className="sd-workbench-grid">
-        {/* Shared dual-pane, unified PDF, or zero-upload PowerPoint slide-canvas stage */}
+        {/* Shared dual-pane, unified PDF, single-canvas Visual Diff, or PowerPoint slide-canvas stage */}
         <div
           ref={stageRef}
           className="sd-dual-stage"
-          data-layout={isPptxMode ? "pptx" : viewMode === "reflow" ? layoutMode : "side-by-side"}
+          data-layout={
+            isPptxMode
+              ? "pptx"
+              : isPdfPair && viewMode === "pixel" && visualSubMode !== "xor"
+                ? "visual"
+                : viewMode === "reflow" && isPdfPair
+                  ? layoutMode
+                  : "side-by-side"
+          }
         >
           {isPptxMode && pdfA && pdfB && effectiveReport ? (
             <SlideDeckDiffPane
@@ -422,9 +542,18 @@ export function SoupDiffWorkbench({
               selectedFindingId={selectedFindingId}
               onSelectFinding={handleSelectById}
             />
+          ) : isPdfPair && viewMode === "pixel" && visualSubMode !== "xor" ? (
+            <VisualDiffPane
+              pdfA={pdfA}
+              pdfB={pdfB}
+              fileNameA={fileNameA}
+              fileNameB={fileNameB}
+              subMode={visualSubMode}
+              zoom={zoom}
+            />
           ) : (
             <>
-              {(layoutMode === "side-by-side" || viewMode === "pixel" || liveFormatA === "docx") &&
+              {(layoutMode === "side-by-side" || viewMode === "pixel" || !isPdfPair) &&
                 (liveFormatA === "docx" && pdfA ? (
                   <DocxStructuredPane
                     side="A"
@@ -432,6 +561,8 @@ export function SoupDiffWorkbench({
                     fileName={fileNameA}
                     docxBytes={pdfA}
                     report={effectiveReport}
+                    selectedFindingId={selectedFindingId}
+                    onSelectFinding={handleSelectById}
                   />
                 ) : (
                   <PdfCanvasPane
@@ -460,6 +591,8 @@ export function SoupDiffWorkbench({
                   fileName={fileNameB}
                   docxBytes={pdfB}
                   report={effectiveReport}
+                  selectedFindingId={selectedFindingId}
+                  onSelectFinding={handleSelectById}
                 />
               ) : (
                 <PdfCanvasPane
@@ -517,6 +650,11 @@ export function SoupDiffWorkbench({
           hoveredFindingId={hoveredFindingId}
           onSelectFinding={jumpToFinding}
           onHoverFinding={setHoveredFindingId}
+          reviewState={effectiveReviewState}
+          onReviewChange={handleReviewChange}
+          onExportReviewSidecar={handleExportReviewSidecar}
+          onImportReviewSidecar={handleImportReviewSidecar}
+          reviewImportError={reviewImportError}
           onRunLocalOcr={handleRunLocalOcr}
           ocrError={ocrError}
           footerSlot={sidebarFooterSlot}

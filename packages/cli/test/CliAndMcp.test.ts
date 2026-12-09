@@ -237,4 +237,58 @@ describe("I3 & Wave 2 — CLI Exit Codes, Policy/Batch/CSV, Paginated MCP & Path
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("CLI supports --changed-only, --markdown, --html, git-config, textconv, and live --ocr auto", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "soupdiff-extras-"));
+    try {
+      const megaA = resolve(samplesDir, "mega-credit-v1.pdf");
+      const megaB = resolve(samplesDir, "mega-credit-v2.pdf");
+      const outPdf = join(dir, "changed-only.pdf");
+      const outHtml = join(dir, "report.html");
+      const outMd = join(dir, "departures.md");
+
+      const run = await runCli([
+        megaA,
+        megaB,
+        "--out",
+        outPdf,
+        "--changed-only",
+        "--html",
+        outHtml,
+        "--markdown",
+        outMd,
+      ]);
+      expect(run.code).toBe(1);
+
+      const md = await readFile(outMd, "utf8");
+      expect(md).toContain("# Departures Table");
+      expect(md).toContain("HIGH");
+
+      const html = await readFile(outHtml, "utf8");
+      expect(html).toContain("<!doctype html>");
+      expect(html).toContain("100% Offline HTML");
+
+      const gitCfg = await runCli(["git-config"]);
+      expect(gitCfg.code).toBe(0);
+      expect(gitCfg.stdout).toContain("diff.soupdiff.textconv");
+
+      const textconv = await runCli(["textconv", resolve(samplesDir, "offer-letter-v1.pdf")]);
+      expect(textconv.code).toBe(0);
+      expect(textconv.stdout).toContain("--- Page 1 ---");
+
+      // Live local Node OCR (--ocr auto) against image-only scanned PDFs
+      const scanA = resolve(samplesDir, "scanned-exhibit-v1.pdf");
+      const scanB = resolve(samplesDir, "scanned-exhibit-v2.pdf");
+      const ocrRun = await runCli([scanA, scanB, "--ocr", "auto", "--json"]);
+      // Scanned exhibit has real edits (GBP 50,000 -> GBP 75,000, shall -> shall not)
+      expect([1, 2]).toContain(ocrRun.code);
+      const ocrReport = JSON.parse(ocrRun.stdout) as PdfRedlineReport;
+      expect(ocrReport.engine.extractor).toBe("tesseract-ocr");
+      expect(ocrReport.findings.length).toBeGreaterThan(0);
+      const joined = JSON.stringify(ocrReport.findings);
+      expect(joined).toMatch(/75,000|shall not|30/);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

@@ -4,6 +4,8 @@ import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
 import {
   comparePdfs,
   exportRedlinePdf,
+  formatDeparturesMarkdown,
+  formatOfflineHtmlReport,
   RedlineExportMismatchError,
   type PdfRedlineReport,
 } from "../src/index.js";
@@ -158,5 +160,70 @@ describe("Wave 2 — Printable Unicode Redline PDF Exporter (#3)", () => {
     const exported = await exportRedlinePdf(pdfB, report);
     const reloaded = await PDFDocument.load(exported);
     expect(reloaded.getPageCount()).toBeGreaterThanOrEqual(2);
+  });
+
+  it("Exports Changed Pages Only PDF preserving original page stamps and omitting untouched pages", async () => {
+    const buildMultiPage = async (page3Text: string): Promise<Uint8Array> => {
+      const doc = await PDFDocument.create();
+      const font = await doc.embedFont(StandardFonts.Helvetica);
+      for (let p = 1; p <= 5; p++) {
+        const page = doc.addPage([595, 842]);
+        const text =
+          p === 3 ? page3Text : `Section ${p}.1 Standard unchanged boiler clause for page ${p}.`;
+        page.drawText(text, { x: 48, y: 760, size: 11, font });
+      }
+      return doc.save();
+    };
+
+    const pdfA = await buildMultiPage("Section 3.1 Liability cap shall be $100,000.");
+    const pdfB = await buildMultiPage("Section 3.1 Liability cap shall be $250,000.");
+    const report = await comparePdfs(pdfA, pdfB);
+    expect(report.findings.length).toBeGreaterThan(0);
+
+    const fullExport = await exportRedlinePdf(pdfB, report, {
+      includeCoverSheet: true,
+      includeDeletionAppendix: false,
+      changedPagesOnly: false,
+    });
+    const changedOnly = await exportRedlinePdf(pdfB, report, {
+      includeCoverSheet: true,
+      includeDeletionAppendix: false,
+      changedPagesOnly: true,
+    });
+
+    const fullPages = await extractAllText(fullExport);
+    const changedPages = await extractAllText(changedOnly);
+    // Full export: 1 cover + 5 body = 6 pages; Changed-only: 1 cover + 1 modified page = 2 pages!
+    expect(fullPages.length).toBe(6);
+    expect(changedPages.length).toBe(2);
+    expect(changedPages[0]).toContain("Changed Pages Only (1/5p)");
+    expect(changedPages[1]).toContain("Orig. Page 3 of 5");
+    expect(changedPages[1]).toContain("$250,000");
+  });
+
+  it("Formats Departures Markdown and XSS-safe zero-network Offline HTML reports", async () => {
+    const makePdf = async (txt: string) => {
+      const d = await PDFDocument.create();
+      const f = await d.embedFont(StandardFonts.Helvetica);
+      d.addPage([595, 842]).drawText(txt, { x: 48, y: 760, size: 11, font: f });
+      return d.save();
+    };
+    const pdfA = await makePdf("Clause 1: Fee is $100 <script>alert(1)</script> | Pipe.");
+    const pdfB = await makePdf("Clause 1: Fee is $250 <img src=x onerror=alert(2)> | Pipe.");
+    const report = await comparePdfs(pdfA, pdfB);
+
+    const md = formatDeparturesMarkdown(report, { fileNameA: "v1.pdf", fileNameB: "v2.pdf" });
+    expect(md).toContain("# Departures Table — v1.pdf → v2.pdf");
+    expect(md).toContain("| # | ID | Risk | Page |");
+    expect(md).toContain("$100");
+    expect(md).toContain("$250");
+    expect(md).not.toContain("<script>");
+
+    const html = formatOfflineHtmlReport(report, { fileNameA: "v1.pdf", fileNameB: "v2.pdf" });
+    expect(html).toContain("<!doctype html>");
+    expect(html).toContain("100% Offline HTML");
+    expect(html).not.toContain("<script>alert(1)");
+    expect(html).not.toContain("<img src=x");
+    expect(html).not.toMatch(/https?:\/\//i);
   });
 });

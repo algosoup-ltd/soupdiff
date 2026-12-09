@@ -105,7 +105,9 @@
   border-right: 1px solid var(--sd-hairline);
 }
 
-.sd-dual-stage[data-layout="unified"] {
+.sd-dual-stage[data-layout="unified"],
+.sd-dual-stage[data-layout="pptx"],
+.sd-dual-stage[data-layout="visual"] {
   grid-template-columns: minmax(0, 1fr);
 }
 

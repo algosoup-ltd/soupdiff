@@ -9,20 +9,32 @@ interface ConnectivityDrawerProps {
 const SNIPPETS = [
   {
     id: "cli",
-    label: "CLI (Terminal & CI)",
-    description: "Run locally on any two PDFs. Exits 0 if clean, 1 on diffs, 2 on unreadable/scanned PDFs.",
-    code: `npx @algosoup/soupdiff-cli v1.pdf v2.pdf
-npx @algosoup/soupdiff-cli v1.pdf v2.pdf --json --fail-on-high`,
+    label: "CLI (PDF · PPTX · DOCX + OCR + Reports)",
+    description: "Run locally on PDFs, PowerPoint decks, or Word ↔ PDF pairs. Exits 0 clean, 1 diff, 2 unreadable/partial.",
+    code: `npx @algosoup/soupdiff-cli v1.pdf v2.pdf --out redline.pdf --changed-only
+npx @algosoup/soupdiff-cli v1.pdf v2.pdf --html report.html --markdown departures.md
+npx @algosoup/soupdiff-cli scanned-v1.pdf scanned-v2.pdf --ocr auto
+npx @algosoup/soupdiff-cli dedup lecture-slides.pptx --out clean.pptx`,
+  },
+  {
+    id: "git",
+    label: "Native Git Diff (PDF · PPTX · DOCX)",
+    description: "Hook soupdiff into git diff & git difftool so binary docs render crisp semantic diffs.",
+    code: `npx @algosoup/soupdiff-cli git-config --apply
+# Add to .gitattributes:
+# *.pdf  diff=soupdiff
+# *.pptx diff=soupdiff
+# *.docx diff=soupdiff`,
   },
   {
     id: "mcp",
     label: "MCP Server (Claude / Cursor / Antigravity)",
-    description: "Drop into mcp.json to give any agent deterministic local PDF redlining via compare_pdfs.",
+    description: "Paginated local redlining with --allow-dir confinement, OCR, departures export, and PPTX dedup.",
     code: `{
   "mcpServers": {
     "soupdiff": {
       "command": "npx",
-      "args": ["-y", "@algosoup/soupdiff-cli", "--mcp"]
+      "args": ["-y", "@algosoup/soupdiff-cli", "--mcp", "--allow-dir", "/path/to/docs"]
     }
   }
 }`,
@@ -30,20 +42,20 @@ npx @algosoup/soupdiff-cli v1.pdf v2.pdf --json --fail-on-high`,
   {
     id: "npm",
     label: "TypeScript / Node Library",
-    description: "Drop-in local replacement for $10k–$40k/yr cloud document comparison REST APIs.",
+    description: "Drop-in Apache-2.0 local engine for PDF, .pptx, .docx, and cross-format .docx ↔ .pdf.",
     code: `import { readFile } from "node:fs/promises";
-import { comparePdfs } from "@algosoup/soupdiff";
+import { compareDocuments, formatDeparturesMarkdown } from "@algosoup/soupdiff";
 
-const report = await comparePdfs(
-  new Uint8Array(await readFile("MSA_v4.pdf")),
-  new Uint8Array(await readFile("MSA_v5.pdf")),
+const report = await compareDocuments(
+  new Uint8Array(await readFile("MSA_v4.docx")),
+  new Uint8Array(await readFile("MSA_signed.pdf")),
 );
-console.log(report.summary, report.findings);`,
+console.log(formatDeparturesMarkdown(report));`,
   },
   {
     id: "react",
     label: "Embeddable React Workbench",
-    description: "Mount the exact zero-upload dual-pane viewer inside internal deal-rooms or labs.algosoup.ai.",
+    description: "Mount the zero-upload dual-pane viewer with review triage, Onion-Skin/Flicker diff, and PPTX/DOCX panes.",
     code: `import { SoupDiffWorkbench } from "@algosoup/soupdiff-viewer";
 import "@algosoup/soupdiff-viewer/tokens.css";
 

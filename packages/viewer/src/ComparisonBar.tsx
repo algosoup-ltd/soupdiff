@@ -1,13 +1,30 @@
-import { Columns2, Download, FileOutput, FileText, GitCompareArrows, Link2, Minus, Plus, Upload } from "lucide-react";
+import {
+  Check,
+  Columns2,
+  Copy,
+  Download,
+  FileCode2,
+  FileOutput,
+  FileText,
+  GitCompareArrows,
+  Link2,
+  Minus,
+  Plus,
+  Upload,
+} from "lucide-react";
 import type { PdfRedlineReport } from "@algosoup/soupdiff";
 import type { LayoutMode, ViewMode } from "./PdfCanvasPane.js";
+import type { VisualSubMode } from "./VisualDiffPane.js";
 
 interface ComparisonBarProps {
   report: PdfRedlineReport | null;
   viewMode: ViewMode;
   onChangeViewMode: (mode: ViewMode) => void;
+  visualSubMode: VisualSubMode;
+  onChangeVisualSubMode: (sub: VisualSubMode) => void;
   layoutMode: LayoutMode;
   onChangeLayoutMode: (layout: LayoutMode) => void;
+  isPdfPair: boolean;
   syncScroll: boolean;
   onToggleSyncScroll: () => void;
   showConnectors: boolean;
@@ -17,6 +34,11 @@ interface ComparisonBarProps {
   onZoomChange: (zoom: number) => void;
   onUploadFile: (side: "A" | "B", file: File) => void;
   onExportJson: () => void;
+  onCopyDepartures: () => void;
+  copiedDepartures: boolean;
+  onExportHtml: () => void;
+  changedPagesOnly: boolean;
+  onToggleChangedPagesOnly: () => void;
   onExportRedlinePdf: () => void;
   isExportingPdf: boolean;
 }
@@ -25,8 +47,11 @@ export function ComparisonBar({
   report,
   viewMode,
   onChangeViewMode,
+  visualSubMode,
+  onChangeVisualSubMode,
   layoutMode,
   onChangeLayoutMode,
+  isPdfPair,
   syncScroll,
   onToggleSyncScroll,
   showConnectors,
@@ -36,9 +61,19 @@ export function ComparisonBar({
   onZoomChange,
   onUploadFile,
   onExportJson,
+  onCopyDepartures,
+  copiedDepartures,
+  onExportHtml,
+  changedPagesOnly,
+  onToggleChangedPagesOnly,
   onExportRedlinePdf,
   isExportingPdf,
 }: ComparisonBarProps) {
+  const canExportPdf =
+    Boolean(report) &&
+    (report?.status === "OK" || report?.status === "PARTIAL") &&
+    report?.formatB === "pdf" &&
+    !isExportingPdf;
   return (
     <div
       style={{
@@ -52,47 +87,83 @@ export function ComparisonBar({
         background: "var(--sd-paper)",
       }}
     >
-      {/* Left: Reflow Redline vs Naive Pixel Diff segmented switcher */}
+      {/* Left: Reflow Redline vs Visual Diff (XOR / Onion-Skin / Flicker) segmented switcher */}
       <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "10px" }}>
-        <div
-          role="group"
-          aria-label="Comparison Mode"
-          style={{
-            display: "inline-flex",
-            padding: "2px",
-            borderRadius: "9999px",
-            border: "1px solid var(--sd-hairline-strong)",
-            background: "var(--sd-paper-mute)",
-            gap: "2px",
-          }}
-        >
-          <button
-            type="button"
-            onClick={() => onChangeViewMode("reflow")}
-            className={`sd-btn ${viewMode === "reflow" ? "sd-btn-active" : ""}`}
-            style={{ border: "none", padding: "4px 11px", fontSize: "12px" }}
-          >
-            soupdiff Reflow
-          </button>
-          <button
-            type="button"
-            onClick={() => onChangeViewMode("pixel")}
-            className="sd-btn"
+        {isPdfPair && (
+          <div
+            role="group"
+            aria-label="Comparison Mode"
             style={{
-              border: "none",
-              padding: "4px 11px",
-              fontSize: "12px",
-              ...(viewMode === "pixel"
-                ? { background: "var(--sd-del)", color: "#ffffff" }
-                : { background: "transparent" }),
+              display: "inline-flex",
+              padding: "2px",
+              borderRadius: "9999px",
+              border: "1px solid var(--sd-hairline-strong)",
+              background: "var(--sd-paper-mute)",
+              gap: "2px",
             }}
           >
-            Naive Pixel Diff
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={() => onChangeViewMode("reflow")}
+              className={`sd-btn ${viewMode === "reflow" ? "sd-btn-active" : ""}`}
+              style={{ border: "none", padding: "4px 11px", fontSize: "12px" }}
+            >
+              soupdiff Reflow
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeViewMode("pixel")}
+              className="sd-btn"
+              style={{
+                border: "none",
+                padding: "4px 11px",
+                fontSize: "12px",
+                ...(viewMode === "pixel"
+                  ? { background: "var(--sd-del)", color: "#ffffff" }
+                  : { background: "transparent" }),
+              }}
+            >
+              Visual Diff
+            </button>
+          </div>
+        )}
+
+        {/* Visual Diff sub-modes: Pixel XOR (proves reflow failure) vs Onion-Skin Slider vs Blink/Flicker */}
+        {isPdfPair && viewMode === "pixel" && (
+          <div
+            role="group"
+            aria-label="Visual Diff Sub-mode"
+            style={{
+              display: "inline-flex",
+              padding: "2px",
+              borderRadius: "9999px",
+              border: "1px solid var(--sd-hairline-strong)",
+              background: "var(--sd-paper-mute)",
+              gap: "2px",
+            }}
+          >
+            {(
+              [
+                ["xor", "Pixel XOR"],
+                ["onion", "Onion-Skin"],
+                ["flicker", "Flicker"],
+              ] as const
+            ).map(([sub, lbl]) => (
+              <button
+                key={sub}
+                type="button"
+                onClick={() => onChangeVisualSubMode(sub)}
+                className={`sd-btn ${visualSubMode === sub ? "sd-btn-active" : ""}`}
+                style={{ border: "none", padding: "3px 9px", fontSize: "11.5px" }}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* Unified Single-PDF vs Side-by-Side layout switcher (auto-Unified on tighter screens) */}
-        {viewMode === "reflow" && (
+        {isPdfPair && viewMode === "reflow" && (
           <div
             role="group"
             aria-label="Document Layout"
@@ -131,22 +202,24 @@ export function ComparisonBar({
         {/* Live empirical metrics */}
         {report && (
           <div className="sd-mono" style={{ fontSize: "11.5px", color: "var(--sd-quiet)", display: "flex", gap: "12px", flexWrap: "wrap" }}>
-            {viewMode === "pixel" && pixelStats ? (
+            {viewMode === "pixel" && visualSubMode === "xor" && pixelStats ? (
               <span style={{ color: "var(--sd-del)", fontWeight: 600 }}>
                 Pixel XOR flagged {pixelStats.redPages}/{pixelStats.totalPages} pages red
               </span>
-            ) : report.status === "OK" ? (
+            ) : report.status === "OK" || report.status === "PARTIAL" ? (
               <>
                 <span style={{ color: "var(--sd-ink)", fontWeight: 500 }}>
                   {report.findings.length} findings
                 </span>
                 <span>{report.summary.highRiskChanges} HIGH</span>
-                <span>{report.summary.ignoredPaginationNoiseItems} margins suppressed</span>
+                {report.summary.ignoredPaginationNoiseItems > 0 && (
+                  <span>{report.summary.ignoredPaginationNoiseItems} margins suppressed</span>
+                )}
                 <span>{report.engine.durationMs}ms</span>
               </>
             ) : (
               <span style={{ color: "var(--sd-del)", fontWeight: 600 }}>
-                UNREADABLE · {report.readabilityIssues[0]?.code}
+                {report.status} · {report.readabilityIssues[0]?.code}
               </span>
             )}
           </div>
@@ -155,7 +228,7 @@ export function ComparisonBar({
 
       {/* Right: Sync Scroll, Connectors, Upload local PDFs, Zoom, Export JSON */}
       <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px" }}>
-        {layoutMode === "side-by-side" && (
+        {isPdfPair && layoutMode === "side-by-side" && (viewMode === "reflow" || visualSubMode === "xor") && (
           <button
             type="button"
             className={`sd-btn ${syncScroll ? "sd-btn-active" : ""}`}
@@ -168,7 +241,7 @@ export function ComparisonBar({
           </button>
         )}
 
-        {viewMode === "reflow" && layoutMode === "side-by-side" && (
+        {isPdfPair && viewMode === "reflow" && layoutMode === "side-by-side" && (
           <button
             type="button"
             className={`sd-btn ${showConnectors ? "sd-btn-active" : ""}`}
@@ -210,50 +283,76 @@ export function ComparisonBar({
           />
         </label>
 
-        <div
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            border: "1px solid var(--sd-hairline-strong)",
-            borderRadius: "9999px",
-            background: "var(--sd-surface)",
-            padding: "1px 4px",
-          }}
+        {report?.formatB === "pdf" && (
+          <div
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              border: "1px solid var(--sd-hairline-strong)",
+              borderRadius: "9999px",
+              background: "var(--sd-surface)",
+              padding: "1px 4px",
+            }}
+          >
+            <button
+              type="button"
+              aria-label="Zoom out"
+              onClick={() => onZoomChange(Math.max(0.6, Number((zoom - 0.1).toFixed(2))))}
+              style={{
+                border: "none",
+                background: "transparent",
+                color: "var(--sd-ink)",
+                padding: "4px 6px",
+                cursor: "pointer",
+                display: "inline-flex",
+              }}
+            >
+              <Minus size={13} />
+            </button>
+            <span className="sd-mono" style={{ fontSize: "11.5px", padding: "0 4px", minWidth: "38px", textAlign: "center" }}>
+              {Math.round(zoom * 100)}%
+            </span>
+            <button
+              type="button"
+              aria-label="Zoom in"
+              onClick={() => onZoomChange(Math.min(1.6, Number((zoom + 0.1).toFixed(2))))}
+              style={{
+                border: "none",
+                background: "transparent",
+                color: "var(--sd-ink)",
+                padding: "4px 6px",
+                cursor: "pointer",
+                display: "inline-flex",
+              }}
+            >
+              <Plus size={13} />
+            </button>
+          </div>
+        )}
+
+        <button
+          type="button"
+          className="sd-btn"
+          style={{ padding: "4px 10px", fontSize: "12px" }}
+          onClick={onCopyDepartures}
+          disabled={!report}
+          title="Copy legal/PM Markdown Departures Table to clipboard"
         >
-          <button
-            type="button"
-            aria-label="Zoom out"
-            onClick={() => onZoomChange(Math.max(0.6, Number((zoom - 0.1).toFixed(2))))}
-            style={{
-              border: "none",
-              background: "transparent",
-              color: "var(--sd-ink)",
-              padding: "4px 6px",
-              cursor: "pointer",
-              display: "inline-flex",
-            }}
-          >
-            <Minus size={13} />
-          </button>
-          <span className="sd-mono" style={{ fontSize: "11.5px", padding: "0 4px", minWidth: "38px", textAlign: "center" }}>
-            {Math.round(zoom * 100)}%
-          </span>
-          <button
-            type="button"
-            aria-label="Zoom in"
-            onClick={() => onZoomChange(Math.min(1.6, Number((zoom + 0.1).toFixed(2))))}
-            style={{
-              border: "none",
-              background: "transparent",
-              color: "var(--sd-ink)",
-              padding: "4px 6px",
-              cursor: "pointer",
-              display: "inline-flex",
-            }}
-          >
-            <Plus size={13} />
-          </button>
-        </div>
+          {copiedDepartures ? <Check size={13} /> : <Copy size={13} />}
+          {copiedDepartures ? "Copied MD" : "Departures MD"}
+        </button>
+
+        <button
+          type="button"
+          className="sd-btn"
+          style={{ padding: "4px 10px", fontSize: "12px" }}
+          onClick={onExportHtml}
+          disabled={!report}
+          title="Download self-contained 100% offline HTML redline report"
+        >
+          <FileCode2 size={13} />
+          HTML
+        </button>
 
         <button
           type="button"
@@ -266,17 +365,43 @@ export function ComparisonBar({
           JSON
         </button>
 
-        <button
-          type="button"
-          className="sd-btn sd-btn-active"
-          style={{ padding: "4px 11px", fontSize: "12px" }}
-          onClick={onExportRedlinePdf}
-          disabled={!report || report.status !== "OK" || isExportingPdf}
-          title="Stamp highlights, comment annotations, and an executive summary cover sheet into a standalone local PDF"
-        >
-          <FileOutput size={13} />
-          {isExportingPdf ? "Exporting…" : "Export Redline PDF"}
-        </button>
+        {report?.formatB === "pdf" && (
+          <>
+            <label
+              className="sd-mono"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "5px",
+                fontSize: "11px",
+                color: "var(--sd-quiet)",
+                cursor: "pointer",
+                userSelect: "none",
+              }}
+              title="Export Cover Sheet + changed pages only (preserving original page numbers) + Deletion Appendix"
+            >
+              <input
+                type="checkbox"
+                checked={changedPagesOnly}
+                onChange={onToggleChangedPagesOnly}
+                style={{ accentColor: "var(--sd-ink)", cursor: "pointer" }}
+              />
+              Changed only
+            </label>
+
+            <button
+              type="button"
+              className="sd-btn sd-btn-active"
+              style={{ padding: "4px 11px", fontSize: "12px" }}
+              onClick={onExportRedlinePdf}
+              disabled={!canExportPdf}
+              title="Stamp highlights, comment annotations, review badges, and an executive summary cover sheet into a standalone local PDF"
+            >
+              <FileOutput size={13} />
+              {isExportingPdf ? "Exporting…" : "Export Redline PDF"}
+            </button>
+          </>
+        )}
       </div>
     </div>
   );

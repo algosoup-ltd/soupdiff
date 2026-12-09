@@ -5,28 +5,44 @@ import {
   compareDocuments,
   deduplicatePptx,
   exportRedlinePdf,
+  formatDeparturesMarkdown,
+  formatOfflineHtmlReport,
   type ComparisonPolicy,
   type PdfRedlineReport,
   type ReviewSidecarFile,
 } from "@algosoup/soupdiff";
 import { formatTerminalReport } from "./formatTerminal.js";
+import {
+  applyLocalGitConfig,
+  GIT_CONFIG_SNIPPET,
+  renderGitTextconv,
+} from "./gitIntegration.js";
 import { runMcpStdioServer } from "./mcpServer.js";
+import { createNodeOcrAdapter } from "./nodeOcr.js";
 
 const USAGE = `soupdiff — Zero-upload, reflow-aware document redline CLI + MCP (PDF · PPTX · DOCX)
 
 Usage:
   soupdiff <v1.pdf> <v2.pdf> [options]
   soupdiff <dirA/> <dirB/> [options]
+  soupdiff dedup <deck.pptx> [--out clean.pptx] [--json]
+  soupdiff git-config [--apply]
+  soupdiff textconv <file.pdf|pptx|docx>
   soupdiff --mcp [--allow-dir <dir>]...
 
 Options:
   --json [path]         Emit machine-readable RedlineReport v1.0 JSON (stdout or file)
+  --markdown [path.md]  Emit legal/PM Departures Table in Markdown (stdout or file)
+  --html <path.html>    Export self-contained zero-network offline HTML redline report
   --csv <path.csv>      Export flat analyst-ready CSV rows of all findings
   --out <path.pdf>      Export annotated Unicode Redline PDF (single-pair mode)
   --out-dir <dir>       Export annotated Redline PDFs per changed file (batch dir mode)
+  --changed-only        Include only modified pages (+ cover sheet & deletion appendix) in Redline PDF
   --no-cover            Omit executive summary cover sheet when exporting Redline PDF
+  --ocr <off|auto|force> Local OCR mode for scanned PDFs via pdftoppm/gs + tesseract (default: off)
+  --ocr-lang <lang>     Tesseract language code when --ocr is enabled (default: eng)
   --policy <file.json>  Load deterministic soupdiff.policy.json rules
-  --review <file.json>  Load portable .soupdiff-review.json sidecar into exported Redline PDF
+  --review <file.json>  Load portable .soupdiff-review.json sidecar into exported reports
   --fail-on-high        Exit 1 only when HIGH-risk changes exist (default: exit 1 on any diff)
   --no-margins          Disable repeating header/footer suppression
   --password <pw>       Password for both encrypted PDFs
@@ -104,12 +120,19 @@ async function walkSupportedFiles(rootDir: string): Promise<Map<string, string>>
 interface ParsedCli {
   mcp: boolean;
   help: boolean;
+  apply: boolean;
   allowDirs: string[];
   jsonMode: boolean;
   jsonOutPath?: string;
+  markdownMode: boolean;
+  markdownOutPath?: string;
+  htmlOutPath?: string;
   csvOutPath?: string;
   outPdfPath?: string;
   outDirPath?: string;
+  changedPagesOnly: boolean;
+  ocrMode: "off" | "auto" | "force";
+  ocrLang: string;
   policyPath?: string;
   reviewPath?: string;
   failOnHigh: boolean;
@@ -126,8 +149,13 @@ function parseCliArgs(args: string[]): ParsedCli {
   const parsed: ParsedCli = {
     mcp: false,
     help: false,
+    apply: false,
     allowDirs: [],
     jsonMode: false,
+    markdownMode: false,
+    changedPagesOnly: false,
+    ocrMode: "off",
+    ocrLang: "eng",
     failOnHigh: false,
     suppressMargins: true,
     includeCoverSheet: true,
@@ -159,6 +187,16 @@ function parseCliArgs(args: string[]): ParsedCli {
         parsed.jsonOutPath = next;
         i++;
       }
+    } else if (a === "--markdown") {
+      parsed.markdownMode = true;
+      const next = args[i + 1];
+      if (next && !next.startsWith("-") && /\.(md|markdown)$/i.test(next)) {
+        parsed.markdownOutPath = next;
+        i++;
+      }
+    } else if (a === "--html") {
+      parsed.htmlOutPath = requireValue(a, i);
+      i++;
     } else if (a === "--csv") {
       parsed.csvOutPath = requireValue(a, i);
       i++;
@@ -167,6 +205,21 @@ function parseCliArgs(args: string[]): ParsedCli {
       i++;
     } else if (a === "--out-dir") {
       parsed.outDirPath = requireValue(a, i);
+      i++;
+    } else if (a === "--changed-only") {
+      parsed.changedPagesOnly = true;
+    } else if (a === "--apply") {
+      parsed.apply = true;
+    } else if (a === "--ocr") {
+      const mode = requireValue(a, i);
+      if (mode !== "off" && mode !== "auto" && mode !== "force") {
+        process.stderr.write(`Error: --ocr must be one of off, auto, force (got "${mode}").\n`);
+        process.exit(64);
+      }
+      parsed.ocrMode = mode;
+      i++;
+    } else if (a === "--ocr-lang") {
+      parsed.ocrLang = requireValue(a, i);
       i++;
     } else if (a === "--policy") {
       parsed.policyPath = requireValue(a, i);
@@ -233,6 +286,31 @@ async function main(): Promise<void> {
 
   if (cli.mcp) {
     await runMcpStdioServer({ allowDirs: cli.allowDirs });
+    return;
+  }
+
+  // Git integration helpers: `soupdiff git-config [--apply]` and `soupdiff textconv <file>`
+  if (cli.positional[0] === "git-config") {
+    if (cli.apply) {
+      applyLocalGitConfig();
+      process.stdout.write(
+        "Configured local repo Git diff.soupdiff.textconv and difftool.soupdiff.cmd.\nAdd `*.pdf diff=soupdiff`, `*.pptx diff=soupdiff`, `*.docx diff=soupdiff` to .gitattributes.\n",
+      );
+    } else {
+      process.stdout.write(GIT_CONFIG_SNIPPET);
+    }
+    return;
+  }
+
+  if (cli.positional[0] === "textconv") {
+    const filePath = cli.positional[1];
+    if (!filePath) {
+      process.stderr.write("Error: usage `soupdiff textconv <file.pdf|pptx|docx>`.\n");
+      process.exitCode = 64;
+      return;
+    }
+    const text = await renderGitTextconv(resolve(filePath));
+    process.stdout.write(text);
     return;
   }
 
@@ -320,6 +398,9 @@ async function main(): Promise<void> {
   const compareOpts = {
     suppressMargins: cli.suppressMargins,
     policy,
+    ocrMode: cli.ocrMode,
+    ocrLang: cli.ocrLang,
+    ocrAdapter: cli.ocrMode !== "off" ? createNodeOcrAdapter() : undefined,
     passwords:
       cli.passwordA || cli.passwordB
         ? { a: cli.passwordA, b: cli.passwordB }
@@ -377,6 +458,7 @@ async function main(): Promise<void> {
         if (cli.outDirPath && report.findings.length > 0 && (report.status === "OK" || report.status === "PARTIAL") && report.formatB === "pdf") {
           const redlineBytes = await exportRedlinePdf(bytesB, report, {
             includeCoverSheet: cli.includeCoverSheet,
+            changedPagesOnly: cli.changedPagesOnly,
             fileNameA: basename(fA),
             fileNameB: basename(fB),
           });
@@ -475,6 +557,7 @@ async function main(): Promise<void> {
   if (cli.outPdfPath && (report.status === "OK" || report.status === "PARTIAL") && report.formatB === "pdf") {
     const redlineBytes = await exportRedlinePdf(bytesB, report, {
       includeCoverSheet: cli.includeCoverSheet,
+      changedPagesOnly: cli.changedPagesOnly,
       fileNameA: basename(pathA),
       fileNameB: basename(pathB),
       reviewState: reviewSidecar?.reviews,
@@ -485,15 +568,44 @@ async function main(): Promise<void> {
     }
   }
 
+  if (cli.htmlOutPath) {
+    const html = formatOfflineHtmlReport(report, {
+      fileNameA: basename(pathA),
+      fileNameB: basename(pathB),
+      reviewState: reviewSidecar?.reviews,
+    });
+    await writeFile(resolve(cli.htmlOutPath), html, "utf8");
+    if (!cli.jsonMode) {
+      process.stderr.write(`Wrote offline HTML redline report -> ${resolve(cli.htmlOutPath)}\n`);
+    }
+  }
+
   if (cli.csvOutPath) {
     const rows = [CSV_HEADER, ...findingsToCsvRows(basename(pathB), report)];
     await writeFile(resolve(cli.csvOutPath), `${rows.join("\n")}\n`, "utf8");
+  }
+
+  if (cli.markdownOutPath) {
+    const md = formatDeparturesMarkdown(report, {
+      fileNameA: basename(pathA),
+      fileNameB: basename(pathB),
+      reviewState: reviewSidecar?.reviews,
+    });
+    await writeFile(resolve(cli.markdownOutPath), md, "utf8");
   }
 
   if (cli.jsonOutPath) {
     await writeFile(resolve(cli.jsonOutPath), `${JSON.stringify(report, null, 2)}\n`, "utf8");
   } else if (cli.jsonMode) {
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+  } else if (cli.markdownMode && !cli.markdownOutPath) {
+    process.stdout.write(
+      formatDeparturesMarkdown(report, {
+        fileNameA: basename(pathA),
+        fileNameB: basename(pathB),
+        reviewState: reviewSidecar?.reviews,
+      }),
+    );
   } else {
     process.stdout.write(`${formatTerminalReport(report, pathA, pathB)}\n`);
   }

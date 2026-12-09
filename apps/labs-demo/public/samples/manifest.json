@@ -180,5 +180,53 @@
     ],
     "bytesA": 154856,
     "bytesB": 154993
+  },
+  {
+    "id": "board-deck",
+    "title": "Q4 Series B Board Deck (.pptx)",
+    "shortLabel": "Board Deck (.pptx)",
+    "genre": "PowerPoint OOXML",
+    "subtitle": "Native zero-upload .pptx diff catching ARR $14.2M → $16.8M, native table cell edits + APAC row, embedded Chart XML series edits, speaker-notes modal flip, and a new 2027 Hiring slide.",
+    "fileNameA": "board-deck-v1.pptx",
+    "fileNameB": "board-deck-v2.pptx",
+    "highlights": [
+      "Native OOXML slide shapes, tables & embedded chart series",
+      "Speaker notes modal flip flagged HIGH",
+      "Inserted 2027 Hiring Plan slide isolated cleanly"
+    ],
+    "bytesA": 6818,
+    "bytesB": 7506
+  },
+  {
+    "id": "lecture-buildup",
+    "title": "Incremental Build-Up Slides (.pptx + Dedup)",
+    "shortLabel": "PPTX Build-Up Dedup",
+    "genre": "PowerPoint Build-Up Chains",
+    "subtitle": "Lecture/pitch deck with multi-step incremental bullet build-ups: detects duplicate prefix frames (5 slides → 2 unique final frames) and offers 1-click local deduplicated .pptx export.",
+    "fileNameA": "lecture-buildup-v1.pptx",
+    "fileNameB": "lecture-buildup-v2.pptx",
+    "highlights": [
+      "Detects 3-step and 2-step incremental build-up chains",
+      "1-click local Deduplicated .pptx export (0 bytes uploaded)",
+      "Surfaces real edits (50ms heartbeat + Read Lease) cleanly"
+    ],
+    "bytesA": 4848,
+    "bytesB": 5552
+  },
+  {
+    "id": "docx-execution",
+    "title": "Word Draft (.docx) ↔ Signed PDF Execution Check",
+    "shortLabel": "DOCX ↔ PDF Check",
+    "genre": "Cross-Format Word ↔ PDF",
+    "subtitle": "Compare a Word .docx redline draft directly against a LibreOffice-exported signature PDF with zero server conversion — catches 30 → 60 days, £500k → £250k cap, £85k → £110k fee, and shall → shall not indemnify.",
+    "fileNameA": "msa-execution-v1.docx",
+    "fileNameB": "msa-execution-v2.pdf",
+    "highlights": [
+      "Zero-LibreOffice cross-format .docx ↔ .pdf comparison",
+      "Catches silent pre-signature indemnity negation (HIGH)",
+      "Matches Word tables directly against PDF schedule tables"
+    ],
+    "bytesA": 1432,
+    "bytesB": 22819
   }
 ]

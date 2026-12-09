@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { ArrowUpRight, ChevronLeft, ChevronRight, ShieldAlert } from "lucide-react";
 import { SoupDiffWorkbench } from "@algosoup/soupdiff-viewer";
-import { LabsChrome } from "./LabsChrome.js";
+import { LabsChrome, type LabsTab } from "./LabsChrome.js";
 import { ConnectivityDrawer } from "./ConnectivityDrawer.js";
+import { PptxDedupTab } from "./PptxDedupTab.js";
 
 interface SampleManifestEntry {
   id: string;
@@ -17,16 +18,18 @@ interface SampleManifestEntry {
 
 const QUICK_PICKS = [
   "msa-contract",
+  "board-deck",
+  "lecture-buildup",
+  "docx-execution",
   "sec-filing",
   "split-schedule",
   "borderless-gaap",
-  "renumber-msa",
   "signed-deed",
-  "mega-credit",
 ];
 
 export function App() {
   const [theme, setTheme] = useState<"paper" | "ink">("paper");
+  const [activeTab, setActiveTab] = useState<LabsTab>("compare");
   const [connectOpen, setConnectOpen] = useState(false);
 
   const [samples, setSamples] = useState<SampleManifestEntry[]>([]);
@@ -110,11 +113,17 @@ export function App() {
     >
       <LabsChrome
         theme={theme}
+        activeTab={activeTab}
+        onChangeTab={setActiveTab}
         onToggleTheme={() => setTheme((t) => (t === "paper" ? "ink" : "paper"))}
         onOpenConnect={() => setConnectOpen(true)}
       />
 
-      {/* Compact 11-Archetype Switcher Strip (Dropdown + Prev/Next + Quick Torture Chips) */}
+      {activeTab === "dedup" ? (
+        <PptxDedupTab />
+      ) : (
+        <>
+          {/* Compact Multi-Format Archetype Switcher Strip */}
       <div
         style={{
           display: "flex",
@@ -259,6 +268,8 @@ export function App() {
           </div>
         }
       />
+        </>
+      )}
 
       <ConnectivityDrawer open={connectOpen} onClose={() => setConnectOpen(false)} />
     </div>

@@ -11,12 +11,15 @@ import {
   compareDocuments,
   deduplicatePptx,
   exportRedlinePdf,
+  formatDeparturesMarkdown,
+  formatOfflineHtmlReport,
   sha256Hex,
   SOUPDIFF_VERSION,
   type PdfRedlineReport,
   type RedlineFinding,
 } from "@algosoup/soupdiff";
 import { z } from "zod";
+import { createNodeOcrAdapter } from "./nodeOcr.js";
 
 export interface McpServerOptions {
   /** Optional list of allowed root directories; when non-empty, all reads and writes are confined inside them. */
@@ -40,10 +43,13 @@ const CompareArgsSchema = z.object({
   pathB: z.string().min(1, "pathB is required"),
   severityFilter: z.enum(["ALL", "HIGH", "MEDIUM"]).optional().default("ALL"),
   suppressMargins: z.boolean().optional().default(true),
+  ocrMode: z.enum(["off", "auto", "force"]).optional().default("off"),
+  ocrLang: z.string().min(1).optional().default("eng"),
   includeGeometry: z.boolean().optional().default(false),
   limit: z.number().int().min(1).max(200).optional().default(25),
   outputPdfPath: z.string().optional(),
   includeCoverSheet: z.boolean().optional().default(true),
+  changedPagesOnly: z.boolean().optional().default(false),
   maxPages: z.number().int().positive().optional(),
   timeoutMs: z.number().positive().optional(),
 });
@@ -62,6 +68,13 @@ const ExportRedlineArgsSchema = z.object({
   reportId: z.string().min(1),
   outputPdfPath: z.string().min(1),
   includeCoverSheet: z.boolean().optional().default(true),
+  changedPagesOnly: z.boolean().optional().default(false),
+});
+
+const ExportDeparturesArgsSchema = z.object({
+  reportId: z.string().min(1),
+  format: z.enum(["markdown", "html"]).optional().default("markdown"),
+  outputPath: z.string().optional(),
 });
 
 const DedupPptxArgsSchema = z.object({
@@ -193,6 +206,12 @@ export function createSoupDiffMcpServer(options: McpServerOptions = {}): Server 
             pathB: { type: "string", description: "Revised document path (v2)." },
             severityFilter: { type: "string", enum: ["ALL", "HIGH", "MEDIUM"] },
             suppressMargins: { type: "boolean" },
+            ocrMode: {
+              type: "string",
+              enum: ["off", "auto", "force"],
+              description: "Selective local OCR for scanned PDFs (default off).",
+            },
+            ocrLang: { type: "string", description: "Tesseract language code (default eng)." },
             includeGeometry: {
               type: "boolean",
               description: "Include raw PDF bounding-box polygons (default false).",
@@ -203,6 +222,7 @@ export function createSoupDiffMcpServer(options: McpServerOptions = {}): Server 
             },
             outputPdfPath: { type: "string" },
             includeCoverSheet: { type: "boolean" },
+            changedPagesOnly: { type: "boolean" },
             maxPages: { type: "integer" },
             timeoutMs: { type: "number" },
           },
@@ -230,15 +250,30 @@ export function createSoupDiffMcpServer(options: McpServerOptions = {}): Server 
       {
         name: "export_redline_pdf",
         description:
-          "Export an annotated Unicode Redline PDF from a cached reportId into an allowed local output path.",
+          "Export an annotated Unicode Redline PDF from a cached reportId into an allowed local output path (supports changedPagesOnly).",
         inputSchema: {
           type: "object",
           properties: {
             reportId: { type: "string" },
             outputPdfPath: { type: "string" },
             includeCoverSheet: { type: "boolean" },
+            changedPagesOnly: { type: "boolean" },
           },
           required: ["reportId", "outputPdfPath"],
+        },
+      },
+      {
+        name: "export_departures_report",
+        description:
+          "Format a cached comparison as a legal/PM Markdown Departures Table or self-contained offline HTML report (and optionally write to an allowed local path).",
+        inputSchema: {
+          type: "object",
+          properties: {
+            reportId: { type: "string" },
+            format: { type: "string", enum: ["markdown", "html"] },
+            outputPath: { type: "string" },
+          },
+          required: ["reportId"],
         },
       },
       {
@@ -273,10 +308,13 @@ export function createSoupDiffMcpServer(options: McpServerOptions = {}): Server 
         pathB,
         severityFilter,
         suppressMargins,
+        ocrMode,
+        ocrLang,
         includeGeometry,
         limit,
         outputPdfPath,
         includeCoverSheet,
+        changedPagesOnly,
         maxPages,
         timeoutMs,
       } = parsed.data;
@@ -288,6 +326,9 @@ export function createSoupDiffMcpServer(options: McpServerOptions = {}): Server 
         const bytesB = new Uint8Array(bufB);
         const report = await compareDocuments(new Uint8Array(bufA), bytesB, {
           suppressMargins,
+          ocrMode,
+          ocrLang,
+          ocrAdapter: ocrMode !== "off" ? createNodeOcrAdapter() : undefined,
           limits:
             maxPages !== undefined || timeoutMs !== undefined
               ? { maxPages, timeoutMs }
@@ -306,10 +347,11 @@ export function createSoupDiffMcpServer(options: McpServerOptions = {}): Server 
         });
 
         let exportedRedlinePdfPath: string | undefined;
-        if (outputPdfPath && (report.status === "OK" || report.status === "PARTIAL")) {
+        if (outputPdfPath && (report.status === "OK" || report.status === "PARTIAL") && report.formatB === "pdf") {
           const safeOut = await resolveConfinedPath(outputPdfPath, allowDirs, true);
           const redlineBytes = await exportRedlinePdf(bytesB, report, {
             includeCoverSheet,
+            changedPagesOnly,
             fileNameA: basename(safePathA),
             fileNameB: basename(safePathB),
           });
@@ -455,6 +497,7 @@ export function createSoupDiffMcpServer(options: McpServerOptions = {}): Server 
         const safeOut = await resolveConfinedPath(parsed.data.outputPdfPath, allowDirs, true);
         const redlineBytes = await exportRedlinePdf(entry.bytesB, entry.report, {
           includeCoverSheet: parsed.data.includeCoverSheet,
+          changedPagesOnly: parsed.data.changedPagesOnly,
           fileNameA: basename(entry.pathA),
           fileNameB: basename(entry.pathB),
         });
@@ -482,6 +525,66 @@ export function createSoupDiffMcpServer(options: McpServerOptions = {}): Server 
             {
               type: "text",
               text: `Failed to export Redline PDF: ${err instanceof Error ? err.message : String(err)}`,
+            },
+          ],
+        };
+      }
+    }
+
+    if (tool === "export_departures_report") {
+      const parsed = ExportDeparturesArgsSchema.safeParse(request.params.arguments);
+      if (!parsed.success) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: `Invalid arguments: ${parsed.error.message}` }],
+        };
+      }
+      pruneCache();
+      const entry = reportCache.get(parsed.data.reportId);
+      if (!entry) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: `Unknown or expired reportId: ${parsed.data.reportId}` }],
+        };
+      }
+      try {
+        const formatOpts = {
+          fileNameA: basename(entry.pathA),
+          fileNameB: basename(entry.pathB),
+        };
+        const content =
+          parsed.data.format === "html"
+            ? formatOfflineHtmlReport(entry.report, formatOpts)
+            : formatDeparturesMarkdown(entry.report, formatOpts);
+        if (parsed.data.outputPath) {
+          const safeOut = await resolveConfinedPath(parsed.data.outputPath, allowDirs, true);
+          await writeConfinedFile(safeOut, new TextEncoder().encode(content));
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify(
+                  {
+                    reportId: entry.reportId,
+                    format: parsed.data.format,
+                    outputPath: safeOut,
+                    bytesWritten: Buffer.byteLength(content, "utf8"),
+                  },
+                  null,
+                  2,
+                ),
+              },
+            ],
+          };
+        }
+        return { content: [{ type: "text", text: content }] };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `Failed to export departures report: ${err instanceof Error ? err.message : String(err)}`,
             },
           ],
         };

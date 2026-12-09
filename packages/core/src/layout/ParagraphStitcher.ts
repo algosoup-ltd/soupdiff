@@ -255,7 +255,7 @@ function assembleParagraph(lines: VisualLine[], seq: number): ParagraphBlock {
   return {
     kind: "paragraph",
     id: `P-${seq}`,
-    headingPrefix: prefixMatch?.[1],
+    headingPrefix: prefixMatch?.[1]?.replace(/\.$/, ""),
     text,
     spans,
     pageRange: [firstPage, lastPage],

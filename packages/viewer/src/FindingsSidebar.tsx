@@ -1,6 +1,20 @@
 import { useMemo, useState } from "react";
-import { AlertTriangle, ArrowRight, CheckCircle2, ScanText, ShieldAlert } from "lucide-react";
-import type { PdfRedlineReport, RedlineFinding } from "@algosoup/soupdiff";
+import {
+  AlertTriangle,
+  ArrowRight,
+  Check,
+  CheckCircle2,
+  Download,
+  ScanText,
+  ShieldAlert,
+  Upload,
+  XCircle,
+} from "lucide-react";
+import type {
+  PdfRedlineReport,
+  RedlineFinding,
+  ReviewDecision,
+} from "@algosoup/soupdiff";
 
 type FilterKind = "ALL" | "HIGH" | "TABLES" | "MOVED";
 type SortOrder = "DOCUMENT" | "RISK";
@@ -20,6 +34,11 @@ interface FindingsSidebarProps {
   hoveredFindingId: string | null;
   onSelectFinding: (finding: RedlineFinding) => void;
   onHoverFinding: (findingId: string | null) => void;
+  reviewState?: Record<string, ReviewDecision>;
+  onReviewChange?: (findingId: string, decision: ReviewDecision | null) => void;
+  onExportReviewSidecar?: () => void;
+  onImportReviewSidecar?: (file: File) => void;
+  reviewImportError?: string | null;
   onRunLocalOcr?: () => void;
   ocrError?: string | null;
   footerSlot?: React.ReactNode;
@@ -34,6 +53,11 @@ function categoryBadgeClass(f: RedlineFinding): string {
 }
 
 function categoryLabel(f: RedlineFinding): string {
+  if (f.operation === "SLIDE_DUPLICATE_BUILDUP") return "LOW · BUILD-UP SLIDE";
+  if (f.location === "SLIDE_CHART") return f.severity === "HIGH" ? "HIGH · SLIDE CHART" : "SLIDE CHART";
+  if (f.location === "SLIDE_NOTES") return "SPEAKER NOTES";
+  if (f.operation === "SLIDE_INSERT") return "SLIDE ADDED";
+  if (f.operation === "SLIDE_DELETE") return "SLIDE REMOVED";
   switch (f.category) {
     case "NUMERIC_EDIT":
       return "HIGH · NUMERIC";
@@ -54,14 +78,33 @@ function categoryLabel(f: RedlineFinding): string {
   }
 }
 
-function pageJumpTag(f: RedlineFinding): string {
+function pageJumpTag(f: RedlineFinding, isPptxReport: boolean): string {
+  const isSlide =
+    isPptxReport ||
+    f.location === "SLIDE_SHAPE" ||
+    f.location === "SLIDE_NOTES" ||
+    f.location === "SLIDE_CHART" ||
+    f.operation.startsWith("SLIDE_");
+  const p = isSlide ? "s." : "p.";
   const pA = f.boxesA[0]?.page;
   const pB = f.boxesB[0]?.page;
-  if (pA && pB && pA !== pB) return `p.${pA} ↔ p.${pB} (shifted)`;
-  if (pA && pB) return `p.${pA}`;
-  if (pB) return `+ p.${pB}`;
-  if (pA) return `- p.${pA}`;
+  if (pA && pB && pA !== pB) return `${p}${pA} ↔ ${p}${pB} (shifted)`;
+  if (pA && pB) return `${p}${pA}`;
+  if (pB) return `+ ${p}${pB}`;
+  if (pA) return `- ${p}${pA}`;
   return "";
+}
+
+function isTableFinding(f: RedlineFinding): boolean {
+  return (
+    f.location === "TABLE_CELL" ||
+    f.location === "TABLE_ROW" ||
+    f.location === "TABLE_HEADER" ||
+    f.location === "TABLE_WHOLE" ||
+    f.category === "TABLE_ROW" ||
+    f.category === "TABLE_CELL" ||
+    /SCHEDULE|TABLE|MATRIX/i.test(f.contextLabel ?? "")
+  );
 }
 
 export function FindingsSidebar({
@@ -73,26 +116,31 @@ export function FindingsSidebar({
   hoveredFindingId,
   onSelectFinding,
   onHoverFinding,
+  reviewState,
+  onReviewChange,
+  onExportReviewSidecar,
+  onImportReviewSidecar,
+  reviewImportError,
   onRunLocalOcr,
   ocrError,
   footerSlot,
 }: FindingsSidebarProps) {
   const [filter, setFilter] = useState<FilterKind>("ALL");
   const [sortOrder, setSortOrder] = useState<SortOrder>("DOCUMENT");
+  const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
 
   const findings =
     report && (report.status === "OK" || report.status === "PARTIAL") ? report.findings : [];
+  const reviewedCount = useMemo(
+    () => findings.filter((f) => reviewState?.[f.id] && reviewState[f.id]!.status !== "pending").length,
+    [findings, reviewState],
+  );
 
   const counts = useMemo(
     () => ({
       all: findings.length,
       high: findings.filter((f) => f.severity === "HIGH").length,
-      tables: findings.filter(
-        (f) =>
-          f.category === "TABLE_ROW" ||
-          f.category === "TABLE_CELL" ||
-          /SCHEDULE|TABLE|MATRIX/i.test(f.contextLabel ?? ""),
-      ).length,
+      tables: findings.filter(isTableFinding).length,
       moved: findings.filter((f) => f.category === "CLAUSE_MOVED").length,
     }),
     [findings],
@@ -103,12 +151,7 @@ export function FindingsSidebar({
       filter === "HIGH"
         ? findings.filter((f) => f.severity === "HIGH")
         : filter === "TABLES"
-          ? findings.filter(
-              (f) =>
-                f.category === "TABLE_ROW" ||
-                f.category === "TABLE_CELL" ||
-                /SCHEDULE|TABLE|MATRIX/i.test(f.contextLabel ?? ""),
-            )
+          ? findings.filter(isTableFinding)
           : filter === "MOVED"
             ? findings.filter((f) => f.category === "CLAUSE_MOVED")
             : findings;
@@ -216,6 +259,63 @@ export function FindingsSidebar({
             </button>
           ))}
         </div>
+
+        {/* Review Triage Sidecar Bar */}
+        {findings.length > 0 && onReviewChange && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "6px",
+              paddingTop: "6px",
+              borderTop: "1px dashed var(--sd-hairline)",
+            }}
+          >
+            <span className="sd-mono" style={{ fontSize: "10.5px", color: "var(--sd-quiet)" }}>
+              Triage: {reviewedCount}/{findings.length} signed off
+            </span>
+            <div style={{ display: "inline-flex", gap: "4px" }}>
+              {onImportReviewSidecar && (
+                <label
+                  className="sd-btn"
+                  style={{ fontSize: "10.5px", padding: "2px 7px" }}
+                  title="Import portable .soupdiff-review.json sidecar"
+                >
+                  <Upload size={10} />
+                  Import
+                  <input
+                    type="file"
+                    accept=".json,application/json"
+                    style={{ display: "none" }}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) onImportReviewSidecar(file);
+                      e.target.value = "";
+                    }}
+                  />
+                </label>
+              )}
+              {onExportReviewSidecar && (
+                <button
+                  type="button"
+                  className="sd-btn"
+                  style={{ fontSize: "10.5px", padding: "2px 7px" }}
+                  onClick={onExportReviewSidecar}
+                  title="Download portable .soupdiff-review.json sidecar bound to document SHA-256 hashes"
+                >
+                  <Download size={10} />
+                  Save Review
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+        {reviewImportError && (
+          <div className="sd-mono" style={{ fontSize: "10.5px", color: "var(--sd-del)" }}>
+            {reviewImportError}
+          </div>
+        )}
       </div>
 
       {/* Scrollable Findings Feed */}
@@ -424,14 +524,23 @@ export function FindingsSidebar({
             {visible.map((f) => {
             const isSelected = selectedFindingId === f.id;
             const isHovered = hoveredFindingId === f.id;
+            const decision = reviewState?.[f.id];
+            const noteValue = noteDrafts[f.id] ?? decision?.note ?? "";
             return (
-              <button
+              <div
                 key={f.id}
-                type="button"
+                role="button"
+                tabIndex={0}
                 className="sd-finding-card"
                 data-selected={isSelected ? "true" : "false"}
                 style={isHovered && !isSelected ? { background: "var(--sd-paper-mute)" } : undefined}
                 onClick={() => onSelectFinding(f)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onSelectFinding(f);
+                  }
+                }}
                 onMouseEnter={() => onHoverFinding(f.id)}
                 onMouseLeave={() => onHoverFinding(null)}
               >
@@ -444,12 +553,22 @@ export function FindingsSidebar({
                     marginBottom: "6px",
                   }}
                 >
-                  <span className={categoryBadgeClass(f)}>
-                    {f.severity === "HIGH" && <AlertTriangle size={11} />}
-                    {categoryLabel(f)}
-                  </span>
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: "5px", flexWrap: "wrap" }}>
+                    <span className={categoryBadgeClass(f)}>
+                      {f.severity === "HIGH" && <AlertTriangle size={11} />}
+                      {categoryLabel(f)}
+                    </span>
+                    {decision && decision.status !== "pending" && (
+                      <span
+                        className={`sd-badge ${decision.status === "accepted" ? "sd-badge-add" : "sd-badge-del"}`}
+                        style={{ fontSize: "9.5px", padding: "1px 5px" }}
+                      >
+                        {decision.status === "accepted" ? "ACCEPTED" : "DISPUTED"}
+                      </span>
+                    )}
+                  </div>
                   <span className="sd-mono" style={{ fontSize: "11px", color: "var(--sd-quiet)" }}>
-                    {f.id} · {pageJumpTag(f)}
+                    {f.id} · {pageJumpTag(f, report?.formatB === "pptx" || report?.formatA === "pptx")}
                   </span>
                 </div>
 
@@ -550,7 +669,117 @@ export function FindingsSidebar({
                     {f.contextLabel}
                   </div>
                 )}
-              </button>
+
+                {decision?.note && !isSelected && (
+                  <div
+                    className="sd-mono"
+                    style={{
+                      marginTop: "5px",
+                      fontSize: "10.5px",
+                      color: "var(--sd-ink-soft)",
+                      background: "var(--sd-paper)",
+                      border: "1px solid var(--sd-hairline)",
+                      borderRadius: "4px",
+                      padding: "3px 6px",
+                    }}
+                  >
+                    Note: {decision.note}
+                  </div>
+                )}
+
+                {/* Inline Triage Controls on Selected Finding */}
+                {isSelected && onReviewChange && (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    style={{
+                      marginTop: "9px",
+                      paddingTop: "8px",
+                      borderTop: "1px solid var(--sd-hairline)",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: "6px",
+                    }}
+                  >
+                    <div style={{ display: "flex", gap: "5px", flexWrap: "wrap" }}>
+                      <button
+                        type="button"
+                        className={`sd-btn ${decision?.status === "accepted" ? "sd-btn-active" : ""}`}
+                        style={{ fontSize: "11px", padding: "3px 8px" }}
+                        onClick={() =>
+                          onReviewChange(f.id, {
+                            status: "accepted",
+                            note: noteValue.trim() || undefined,
+                            updatedAt: new Date().toISOString(),
+                          })
+                        }
+                      >
+                        <Check size={11} />
+                        Accept
+                      </button>
+                      <button
+                        type="button"
+                        className="sd-btn"
+                        style={{
+                          fontSize: "11px",
+                          padding: "3px 8px",
+                          ...(decision?.status === "disputed"
+                            ? { background: "var(--sd-del)", color: "#fff", borderColor: "var(--sd-del)" }
+                            : {}),
+                        }}
+                        onClick={() =>
+                          onReviewChange(f.id, {
+                            status: "disputed",
+                            note: noteValue.trim() || undefined,
+                            updatedAt: new Date().toISOString(),
+                          })
+                        }
+                      >
+                        <XCircle size={11} />
+                        Dispute
+                      </button>
+                      {decision && decision.status !== "pending" && (
+                        <button
+                          type="button"
+                          className="sd-btn"
+                          style={{ fontSize: "11px", padding: "3px 8px" }}
+                          onClick={() => onReviewChange(f.id, null)}
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      value={noteValue}
+                      placeholder="Reviewer note (embedded in exported PDF & JSON)…"
+                      onChange={(e) => {
+                        const nextNote = e.target.value;
+                        setNoteDrafts((prev) => ({ ...prev, [f.id]: nextNote }));
+                      }}
+                      onBlur={() => {
+                        const trimmed = noteValue.trim();
+                        if (decision && trimmed !== (decision.note ?? "")) {
+                          onReviewChange(f.id, {
+                            ...decision,
+                            note: trimmed || undefined,
+                            updatedAt: new Date().toISOString(),
+                          });
+                        }
+                      }}
+                      className="sd-mono"
+                      style={{
+                        width: "100%",
+                        fontSize: "11px",
+                        padding: "5px 8px",
+                        borderRadius: "5px",
+                        border: "1px solid var(--sd-hairline-strong)",
+                        background: "var(--sd-surface)",
+                        color: "var(--sd-ink)",
+                      }}
+                    />
+                  </div>
+                )}
+              </div>
             );
           })}
           </>

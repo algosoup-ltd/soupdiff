@@ -42,6 +42,11 @@ export {
   RedlineExportMismatchError,
   type RedlineExportOptions,
 } from "./export/RedlinePdfExporter.js";
+export {
+  formatDeparturesMarkdown,
+  formatOfflineHtmlReport,
+  type ReportFormatOptions,
+} from "./export/ReportFormatters.js";
 export { compareDocuments } from "./compareDocuments.js";
 export { detectDocumentFormat } from "./ooxml/zipXml.js";
 export {

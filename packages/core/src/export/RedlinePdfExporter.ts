@@ -35,6 +35,8 @@ export interface RedlineExportOptions {
   includeCoverSheet?: boolean;
   /** Append a printable Deleted Content Appendix whenever pure deletions exist (default true). */
   includeDeletionAppendix?: boolean;
+  /** Keep only Document B pages that carry at least one finding (preserving original page numbers). */
+  changedPagesOnly?: boolean;
   fileNameA?: string;
   fileNameB?: string;
   /** Optional portable reviewer decisions keyed by deterministic finding ID. */
@@ -250,6 +252,7 @@ export async function exportRedlinePdf(
 
   const includeCoverSheet = options.includeCoverSheet ?? true;
   const includeDeletionAppendix = options.includeDeletionAppendix ?? true;
+  const changedPagesOnly = options.changedPagesOnly ?? false;
   const doc = await PDFDocument.load(pdfB);
 
   let bodyFont: PDFFont;
@@ -275,9 +278,12 @@ export async function exportRedlinePdf(
   }
 
   const originalPages = doc.getPages();
+  const changedPagesB = new Set<number>();
 
   // 1. Stamp semantic highlights, standard PDF markup annotations, and deletion seam markers.
   for (const f of report.findings) {
+    for (const box of f.boxesB) changedPagesB.add(box.page);
+    if (f.anchorB) changedPagesB.add(f.anchorB.page);
     const [r, g, b] = findingRgb(f);
     const review = options.reviewState?.[f.id];
     const noteBodyParts = [f.title];
@@ -413,6 +419,39 @@ export async function exportRedlinePdf(
     }
   }
 
+  // 1b. Optional "Changed Pages Only" filter: stamp original page numbers on retained pages
+  // and strip untouched body pages before appending Deletion Appendix and Cover Sheet.
+  const keptBodyPagesCount = changedPagesOnly ? changedPagesB.size : originalPages.length;
+  if (changedPagesOnly) {
+    for (let p = originalPages.length; p >= 1; p--) {
+      if (!changedPagesB.has(p)) {
+        doc.removePage(p - 1);
+      } else {
+        const keptPage = originalPages[p - 1]!;
+        const crop = keptPage.getCropBox();
+        const stamp = `Orig. Page ${p} of ${originalPages.length}`;
+        const stampW = stamp.length * 4.4 + 10;
+        const x = Math.max(crop.x + 8, crop.x + crop.width - stampW - 14);
+        const y = Math.max(crop.y + 8, crop.y + crop.height - 20);
+        keptPage.drawRectangle({
+          x,
+          y,
+          width: stampW,
+          height: 13,
+          color: rgb(0.06, 0.06, 0.06),
+          opacity: 0.85,
+        });
+        keptPage.drawText(encodePdfText(stamp, hasUnicodeFont), {
+          x: x + 5,
+          y: y + 3.5,
+          size: 7.2,
+          font: monoFont,
+          color: rgb(0.97, 0.96, 0.95),
+        });
+      }
+    }
+  }
+
   // 2. Append printable Deleted Content Appendix (Astra #20: include ALL DELETE operations including
   // inline deletions, and paginate line-by-line so long deleted clauses never draw off-page!).
   const deletions = report.findings.filter(
@@ -533,7 +572,7 @@ export async function exportRedlinePdf(
       );
       cover.drawText(
         encodePdfText(
-          `Local zero-upload comparison  |  ${options.fileNameA ?? "v1.pdf"} (${report.summary.pagesA}p) → ${options.fileNameB ?? "v2.pdf"} (${report.summary.pagesB}p)  |  v${report.engine.version}`,
+          `Local zero-upload comparison  |  ${options.fileNameA ?? "v1.pdf"} (${report.summary.pagesA}p) → ${options.fileNameB ?? "v2.pdf"} (${report.summary.pagesB}p)${changedPagesOnly ? `  |  Changed Pages Only (${keptBodyPagesCount}/${originalPages.length}p)` : ""}  |  v${report.engine.version}`,
           hasUnicodeFont,
         ),
         {

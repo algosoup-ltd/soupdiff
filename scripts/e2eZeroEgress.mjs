@@ -8,13 +8,14 @@
  *    local `tesseract.js` WASM OCR in Chromium -> verifies recovered £50,000->£75,000 & modal flip!
  */
 import http from "node:http";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 
 const rootDir = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const distDir = join(rootDir, "apps/labs-demo/dist");
+const screenshotDir = process.env.QA_SCREENSHOT_DIR || "";
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -23,6 +24,8 @@ const MIME = {
   ".css": "text/css; charset=utf-8",
   ".json": "application/json; charset=utf-8",
   ".pdf": "application/pdf",
+  ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   ".wasm": "application/wasm",
   ".gz": "application/octet-stream",
   ".woff": "font/woff",
@@ -76,6 +79,13 @@ async function main() {
   const externalRequests = [];
   const consoleErrors = [];
   const pageErrors = [];
+  if (screenshotDir) {
+    mkdirSync(screenshotDir, { recursive: true });
+  }
+  const snap = async (page, name) => {
+    if (!screenshotDir) return;
+    await page.screenshot({ path: join(screenshotDir, `${name}.png`), fullPage: false });
+  };
 
   try {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
@@ -115,6 +125,26 @@ async function main() {
     if (overflow1440 > 1) {
       throw new Error(`Horizontal overflow at 1440x900: ${overflow1440}px`);
     }
+    // Verify Review Triage on selected finding card
+    await page.locator(".sd-finding-card").first().click();
+    await page.getByRole("button", { name: /^Accept$/i }).click();
+    await page.waitForFunction(() => document.body.innerText.includes("1/"), { timeout: 5_000 });
+    await snap(page, "01-pdf-msa-1440-triage");
+
+    // Verify upgraded Visual Diff -> Onion-Skin & Flicker
+    await page.getByRole("button", { name: /^Visual Diff$/i }).click();
+    await page.getByRole("button", { name: /^Onion-Skin$/i }).click();
+    await page.waitForFunction(() => document.body.innerText.includes("ONION-SKIN OVERLAY"), {
+      timeout: 5_000,
+    });
+    await page.waitForTimeout(350);
+    await snap(page, "02-visual-onion-skin-1440");
+
+    await page.getByRole("button", { name: /^Flicker$/i }).click();
+    await page.waitForFunction(() => document.body.innerText.includes("BLINK / FLICKER"), {
+      timeout: 5_000,
+    });
+    await page.getByRole("button", { name: /^soupdiff Reflow$/i }).click();
 
     // Verify 2560x1440 wide desktop layout
     await page.setViewportSize({ width: 2560, height: 1440 });
@@ -125,9 +155,52 @@ async function main() {
     if (overflow2560 > 1) {
       throw new Error(`Horizontal overflow at 2560x1440: ${overflow2560}px`);
     }
+    await snap(page, "03-pdf-msa-2560");
 
-    // Switch to Scanned Exhibit and verify V2 guard + real local browser WASM OCR!
+    // Verify Native PowerPoint (.pptx) Board Deck in Paper + Ink themes
     const select = page.locator("select").first();
+    await select.selectOption("board-deck");
+    await page.waitForFunction(
+      () =>
+        document.body.innerText.includes("PPTX OOXML") &&
+        document.body.innerText.includes("$16.8M") &&
+        document.body.innerText.includes("2027 Hiring Plan"),
+      { timeout: 10_000 },
+    );
+    await page.waitForTimeout(200);
+    await snap(page, "04-pptx-board-deck-2560-paper");
+
+    // Toggle Ink dark mode and verify PPTX dark contrast
+    await page.getByRole("button", { name: /Switch to Ink dark mode/i }).click();
+    await page.waitForTimeout(200);
+    await snap(page, "05-pptx-board-deck-2560-ink");
+    await page.getByRole("button", { name: /Switch to Paper light mode/i }).click();
+
+    // Verify Cross-Format DOCX <-> PDF Execution Check
+    await select.selectOption("docx-execution");
+    await page.waitForFunction(
+      () =>
+        document.body.innerText.includes("DOCX OOXML") &&
+        document.body.innerText.includes("£250,000") &&
+        document.body.innerText.includes("shall not"),
+      { timeout: 10_000 },
+    );
+    await page.waitForTimeout(300);
+    await snap(page, "06-docx-pdf-execution-2560");
+
+    // Verify Standalone PPTX Deduplicator Tab
+    await page.getByRole("tab", { name: /PPTX Deduplicator/i }).click();
+    await page.waitForFunction(
+      () =>
+        document.body.innerText.includes("5 → 2") &&
+        document.body.innerText.includes("Download Clean .pptx"),
+      { timeout: 10_000 },
+    );
+    await page.waitForTimeout(200);
+    await snap(page, "07-pptx-dedup-tab-2560");
+
+    // Return to Compare tab -> Scanned Exhibit -> real local browser WASM OCR!
+    await page.getByRole("tab", { name: /Compare Docs/i }).click();
     await select.selectOption("scanned-exhibit");
 
     const ocrBtn = page.getByRole("button", { name: /Run Local OCR in Browser/i });
@@ -148,6 +221,7 @@ async function main() {
       { timeout: 60_000 },
     );
     const ocrMs = Date.now() - tOcr;
+    await snap(page, "08-wasm-ocr-recovered-2560");
 
     if (externalRequests.length > 0) {
       throw new Error(`ZERO-EGRESS VIOLATION: external requests detected: ${externalRequests.join(", ")}`);
