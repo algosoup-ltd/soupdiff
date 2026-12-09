@@ -2,7 +2,8 @@
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { basename, extname, join, relative, resolve } from "node:path";
 import {
-  comparePdfs,
+  compareDocuments,
+  deduplicatePptx,
   exportRedlinePdf,
   type ComparisonPolicy,
   type PdfRedlineReport,
@@ -235,6 +236,39 @@ async function main(): Promise<void> {
     return;
   }
 
+  // Standalone PowerPoint incremental build-up slide deduplication:
+  // `soupdiff dedup <deck.pptx> [--out clean.pptx] [--json]`
+  if (cli.positional[0] === "dedup") {
+    const inputPath = cli.positional[1];
+    if (!inputPath) {
+      process.stderr.write("Error: usage `soupdiff dedup <deck.pptx> [--out clean.pptx] [--json]`.\n");
+      process.exit(64);
+    }
+    const raw = new Uint8Array(await readFile(resolve(inputPath)));
+    const dedup = deduplicatePptx(raw);
+    if (cli.outPdfPath) {
+      await writeFile(resolve(cli.outPdfPath), dedup.deduplicatedBytes);
+    }
+    const summary = {
+      schemaVersion: "1.0",
+      mode: "dedup_pptx",
+      input: resolve(inputPath),
+      output: cli.outPdfPath ? resolve(cli.outPdfPath) : null,
+      originalSlideCount: dedup.originalSlideCount,
+      finalSlideCount: dedup.finalSlideCount,
+      removedSlideNumbers: dedup.removedSlideNumbers,
+      chains: dedup.chains,
+    };
+    if (cli.jsonMode) {
+      process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
+    } else {
+      process.stdout.write(
+        `Deduplicated ${basename(inputPath)}: ${dedup.originalSlideCount} -> ${dedup.finalSlideCount} slides (removed ${dedup.removedSlideNumbers.length}: ${dedup.removedSlideNumbers.join(", ") || "none"})\n`,
+      );
+    }
+    process.exit(0);
+  }
+
   if (cli.positional.length !== 2) {
     process.stderr.write(
       "Error: provide exactly two paths (<v1> <v2> or <dirA/> <dirB/>), or pass --mcp.\n",
@@ -330,7 +364,7 @@ async function main(): Promise<void> {
       try {
         const [bufA, bufB] = await Promise.all([readFile(fA), readFile(fB)]);
         const bytesB = new Uint8Array(bufB);
-        const report = await comparePdfs(new Uint8Array(bufA), bytesB, compareOpts);
+        const report = await compareDocuments(new Uint8Array(bufA), bytesB, compareOpts);
         pairedResults.push({ file: rel, report });
         csvRows.push(...findingsToCsvRows(rel, report));
 
@@ -411,7 +445,7 @@ async function main(): Promise<void> {
   // Single-pair comparison mode
   const [bufA, bufB] = await Promise.all([readFile(resolvedA), readFile(resolvedB)]);
   const bytesB = new Uint8Array(bufB);
-  const report = await comparePdfs(new Uint8Array(bufA), bytesB, compareOpts);
+  const report = await compareDocuments(new Uint8Array(bufA), bytesB, compareOpts);
 
   if (cli.outPdfPath && (report.status === "OK" || report.status === "PARTIAL") && report.formatB === "pdf") {
     const redlineBytes = await exportRedlinePdf(bytesB, report, {

@@ -1,4 +1,4 @@
-import { comparePdfs } from "../index.js";
+import { compareDocuments } from "../index.js";
 import type { CompareStage, PdfRedlineReport } from "../types/index.js";
 
 export interface WorkerRequest {
@@ -17,7 +17,7 @@ const ctx: DedicatedWorkerGlobalScope = self as unknown as DedicatedWorkerGlobal
 ctx.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   const { requestId, pdfA, pdfB } = event.data;
   try {
-    const report = await comparePdfs(new Uint8Array(pdfA), new Uint8Array(pdfB), {
+    const report = await compareDocuments(new Uint8Array(pdfA), new Uint8Array(pdfB), {
       onProgress: (stage, progress) => {
         ctx.postMessage({
           type: "progress",

@@ -42,6 +42,23 @@ export {
   RedlineExportMismatchError,
   type RedlineExportOptions,
 } from "./export/RedlinePdfExporter.js";
+export { compareDocuments } from "./compareDocuments.js";
+export { detectDocumentFormat } from "./ooxml/zipXml.js";
+export {
+  extractPptxDeck,
+  type SlideDeckModel,
+  type SlideModel,
+  type SlideShapeModel,
+  type SlideChartModel,
+} from "./ooxml/pptx/PptxExtractor.js";
+export { comparePptxDecks } from "./ooxml/pptx/PptxDiffer.js";
+export {
+  deduplicatePptx,
+  detectDuplicateBuildUpSlides,
+  type DuplicateBuildUpChain,
+  type PptxDeduplicationResult,
+} from "./ooxml/pptx/SlideDeduplicator.js";
+export { extractDocxLogicalDocument } from "./ooxml/docx/DocxExtractor.js";
 
 export const SOUPDIFF_VERSION = "1.0.0";
 

@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { exportRedlinePdf, type PdfRedlineReport, type RedlineFinding } from "@algosoup/soupdiff";
+import {
+  exportRedlinePdf,
+  type PdfRedlineReport,
+  type RedlineFinding,
+  type ReviewDecision,
+} from "@algosoup/soupdiff";
 import { ComparisonBar } from "./ComparisonBar.js";
 import {
   DiffConnectorsOverlay,
@@ -8,6 +13,7 @@ import {
 import { FindingsSidebar } from "./FindingsSidebar.js";
 import { PdfCanvasPane, type LayoutMode, type ViewMode } from "./PdfCanvasPane.js";
 import { runLocalBrowserOcr } from "./runLocalBrowserOcr.js";
+import { SlideDeckDiffPane } from "./SlideDeckDiffPane.js";
 import { useDiffWorker } from "./useDiffWorker.js";
 
 export interface SoupDiffWorkbenchProps {
@@ -17,6 +23,11 @@ export interface SoupDiffWorkbenchProps {
   fileNameB: string;
   theme?: "paper" | "ink";
   createWorker?: () => Worker;
+  /** Optional externally computed report for controlled host-app integration (#8). */
+  report?: PdfRedlineReport | null;
+  /** Optional portable per-finding review state keyed by deterministic v1 finding IDs (#8). */
+  reviewState?: Record<string, ReviewDecision>;
+  onReviewChange?: (findingId: string, decision: ReviewDecision) => void;
   /** Optional local base URL serving Tesseract worker/WASM/traineddata for 100% offline browser OCR. */
   ocrAssetBaseUrl?: string;
   onReplaceFile?: (side: "A" | "B", file: File) => void;
@@ -79,11 +90,17 @@ export function SoupDiffWorkbench({
   fileNameB,
   theme = "paper",
   createWorker,
+  report: controlledReport,
+  reviewState,
   ocrAssetBaseUrl,
   onReplaceFile,
   sidebarFooterSlot,
 }: SoupDiffWorkbenchProps) {
-  const diff = useDiffWorker(pdfA, pdfB, createWorker);
+  const diff = useDiffWorker(
+    controlledReport ? null : pdfA,
+    controlledReport ? null : pdfB,
+    createWorker,
+  );
   const [ocrReport, setOcrReport] = useState<PdfRedlineReport | null>(null);
   const [ocrRunning, setOcrRunning] = useState<boolean>(false);
   const [ocrStageLabel, setOcrStageLabel] = useState<string>("");
@@ -91,7 +108,9 @@ export function SoupDiffWorkbench({
   const [ocrError, setOcrError] = useState<string | null>(null);
   const ocrRunIdRef = useRef(0);
 
-  const effectiveReport = ocrReport ?? diff.report;
+  const effectiveReport = controlledReport ?? ocrReport ?? diff.report;
+  const isPptxMode =
+    effectiveReport?.formatA === "pptx" && effectiveReport?.formatB === "pptx" && pdfA && pdfB;
 
   const [viewMode, setViewMode] = useState<ViewMode>("reflow");
   const [layoutMode, setLayoutMode] = useState<LayoutMode>(() =>
@@ -317,13 +336,21 @@ export function SoupDiffWorkbench({
   }, [effectiveReport, fileNameA, fileNameB]);
 
   const handleExportRedlinePdf = useCallback(async () => {
-    if (!effectiveReport || effectiveReport.status !== "OK" || !pdfB) return;
+    if (
+      !effectiveReport ||
+      (effectiveReport.status !== "OK" && effectiveReport.status !== "PARTIAL") ||
+      effectiveReport.formatB !== "pdf" ||
+      !pdfB
+    ) {
+      return;
+    }
     setIsExportingPdf(true);
     try {
       const redlineBytes = await exportRedlinePdf(pdfB, effectiveReport, {
         includeCoverSheet: true,
         fileNameA,
         fileNameB,
+        reviewState,
       });
       const copy = new Uint8Array(redlineBytes.byteLength);
       copy.set(redlineBytes);
@@ -375,67 +402,81 @@ export function SoupDiffWorkbench({
       />
 
       <div className="sd-workbench-grid">
-        {/* Shared dual-pane or unified single-PDF stage */}
+        {/* Shared dual-pane, unified PDF, or zero-upload PowerPoint slide-canvas stage */}
         <div
           ref={stageRef}
           className="sd-dual-stage"
-          data-layout={viewMode === "reflow" ? layoutMode : "side-by-side"}
+          data-layout={isPptxMode ? "pptx" : viewMode === "reflow" ? layoutMode : "side-by-side"}
         >
-          {(layoutMode === "side-by-side" || viewMode === "pixel") && (
-            <PdfCanvasPane
-              side="A"
-              label="v1"
-              fileName={fileNameA}
-              pdfBytes={pdfA}
-              counterpartBytes={pdfB}
+          {isPptxMode ? (
+            <SlideDeckDiffPane
+              pptxA={pdfA}
+              pptxB={pdfB}
+              fileNameA={fileNameA}
+              fileNameB={fileNameB}
               report={effectiveReport}
-              viewMode={viewMode}
-              zoom={zoom}
               selectedFindingId={selectedFindingId}
-              hoveredFindingId={hoveredFindingId}
               onSelectFinding={handleSelectById}
-              onHoverFinding={setHoveredFindingId}
-              scrollTarget={scrollTargetA}
-              geometryRef={paneARef}
-              onPaneScroll={handlePaneScroll}
-              onLayoutReady={bumpRedraw}
             />
-          )}
-          <PdfCanvasPane
-            side="B"
-            label={layoutMode === "unified" && viewMode === "reflow" ? "UNIFIED" : "v2"}
-            fileName={
-              layoutMode === "unified" && viewMode === "reflow"
-                ? `${fileNameB} (redlined vs ${fileNameA})`
-                : fileNameB
-            }
-            pdfBytes={pdfB}
-            counterpartBytes={pdfA}
-            report={effectiveReport}
-            viewMode={viewMode}
-            unifiedMode={layoutMode === "unified" && viewMode === "reflow"}
-            zoom={zoom}
-            selectedFindingId={selectedFindingId}
-            hoveredFindingId={hoveredFindingId}
-            onSelectFinding={handleSelectById}
-            onHoverFinding={setHoveredFindingId}
-            scrollTarget={scrollTargetB}
-            onPixelStats={handlePixelStats}
-            geometryRef={paneBRef}
-            onPaneScroll={handlePaneScroll}
-            onLayoutReady={bumpRedraw}
-          />
+          ) : (
+            <>
+              {(layoutMode === "side-by-side" || viewMode === "pixel") && (
+                <PdfCanvasPane
+                  side="A"
+                  label="v1"
+                  fileName={fileNameA}
+                  pdfBytes={pdfA}
+                  counterpartBytes={pdfB}
+                  report={effectiveReport}
+                  viewMode={viewMode}
+                  zoom={zoom}
+                  selectedFindingId={selectedFindingId}
+                  hoveredFindingId={hoveredFindingId}
+                  onSelectFinding={handleSelectById}
+                  onHoverFinding={setHoveredFindingId}
+                  scrollTarget={scrollTargetA}
+                  geometryRef={paneARef}
+                  onPaneScroll={handlePaneScroll}
+                  onLayoutReady={bumpRedraw}
+                />
+              )}
+              <PdfCanvasPane
+                side="B"
+                label={layoutMode === "unified" && viewMode === "reflow" ? "UNIFIED" : "v2"}
+                fileName={
+                  layoutMode === "unified" && viewMode === "reflow"
+                    ? `${fileNameB} (redlined vs ${fileNameA})`
+                    : fileNameB
+                }
+                pdfBytes={pdfB}
+                counterpartBytes={pdfA}
+                report={effectiveReport}
+                viewMode={viewMode}
+                unifiedMode={layoutMode === "unified" && viewMode === "reflow"}
+                zoom={zoom}
+                selectedFindingId={selectedFindingId}
+                hoveredFindingId={hoveredFindingId}
+                onSelectFinding={handleSelectById}
+                onHoverFinding={setHoveredFindingId}
+                scrollTarget={scrollTargetB}
+                onPixelStats={handlePixelStats}
+                geometryRef={paneBRef}
+                onPaneScroll={handlePaneScroll}
+                onLayoutReady={bumpRedraw}
+              />
 
-          <DiffConnectorsOverlay
-            stageRef={stageRef}
-            paneA={paneAAccess}
-            paneB={paneBAccess}
-            report={effectiveReport}
-            visible={showConnectors && viewMode === "reflow" && layoutMode === "side-by-side"}
-            selectedFindingId={selectedFindingId}
-            hoveredFindingId={hoveredFindingId}
-            redrawTick={redrawTick}
-          />
+              <DiffConnectorsOverlay
+                stageRef={stageRef}
+                paneA={paneAAccess}
+                paneB={paneBAccess}
+                report={effectiveReport}
+                visible={showConnectors && viewMode === "reflow" && layoutMode === "side-by-side"}
+                selectedFindingId={selectedFindingId}
+                hoveredFindingId={hoveredFindingId}
+                redrawTick={redrawTick}
+              />
+            </>
+          )}
         </div>
 
         <FindingsSidebar

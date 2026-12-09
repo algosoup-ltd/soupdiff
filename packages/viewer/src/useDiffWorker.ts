@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { comparePdfs, type CompareStage, type PdfRedlineReport } from "@algosoup/soupdiff";
+import { compareDocuments, type CompareStage, type PdfRedlineReport } from "@algosoup/soupdiff";
 
 export interface DiffWorkerState {
   status: "idle" | "running" | "ready" | "error";
@@ -104,9 +104,14 @@ export function useDiffWorker(
     return undefined;
 
     function runDirect(a: Uint8Array, b: Uint8Array, id: number): void {
-      comparePdfs(a, b, {
+      const ac = new AbortController();
+      compareDocuments(a, b, {
+        signal: ac.signal,
         onProgress: (stage, progress) => {
-          if (seqRef.current !== id) return;
+          if (seqRef.current !== id) {
+            ac.abort();
+            return;
+          }
           setState((prev) => ({ ...prev, stage, progress }));
         },
       })

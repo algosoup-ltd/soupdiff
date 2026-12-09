@@ -7,7 +7,8 @@ import {
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import {
-  comparePdfs,
+  compareDocuments,
+  deduplicatePptx,
   exportRedlinePdf,
   sha256Hex,
   SOUPDIFF_VERSION,
@@ -60,6 +61,11 @@ const ExportRedlineArgsSchema = z.object({
   reportId: z.string().min(1),
   outputPdfPath: z.string().min(1),
   includeCoverSheet: z.boolean().optional().default(true),
+});
+
+const DedupPptxArgsSchema = z.object({
+  inputPath: z.string().min(1),
+  outputPath: z.string().optional(),
 });
 
 async function resolveConfinedPath(
@@ -195,6 +201,19 @@ export function createSoupDiffMcpServer(options: McpServerOptions = {}): Server 
           required: ["reportId", "outputPdfPath"],
         },
       },
+      {
+        name: "dedup_pptx",
+        description:
+          "Detect consecutive incremental build-up duplicate slides in a local .pptx deck and optionally write a deduplicated .pptx file.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            inputPath: { type: "string" },
+            outputPath: { type: "string" },
+          },
+          required: ["inputPath"],
+        },
+      },
     ],
   }));
 
@@ -227,7 +246,7 @@ export function createSoupDiffMcpServer(options: McpServerOptions = {}): Server 
         const safePathB = await resolveConfinedPath(pathB, allowDirs, false);
         const [bufA, bufB] = await Promise.all([readFile(safePathA), readFile(safePathB)]);
         const bytesB = new Uint8Array(bufB);
-        const report = await comparePdfs(new Uint8Array(bufA), bytesB, {
+        const report = await compareDocuments(new Uint8Array(bufA), bytesB, {
           suppressMargins,
           limits:
             maxPages !== undefined || timeoutMs !== undefined
@@ -431,6 +450,55 @@ export function createSoupDiffMcpServer(options: McpServerOptions = {}): Server 
             {
               type: "text",
               text: `Failed to export Redline PDF: ${err instanceof Error ? err.message : String(err)}`,
+            },
+          ],
+        };
+      }
+    }
+
+    if (tool === "dedup_pptx") {
+      const parsed = DedupPptxArgsSchema.safeParse(request.params.arguments);
+      if (!parsed.success) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: `Invalid arguments: ${parsed.error.message}` }],
+        };
+      }
+      try {
+        const safeIn = await resolveConfinedPath(parsed.data.inputPath, allowDirs, false);
+        const bytes = new Uint8Array(await readFile(safeIn));
+        const res = deduplicatePptx(bytes);
+        let writtenPath: string | undefined;
+        if (parsed.data.outputPath) {
+          const safeOut = await resolveConfinedPath(parsed.data.outputPath, allowDirs, true);
+          await writeFile(safeOut, res.deduplicatedBytes);
+          writtenPath = safeOut;
+        }
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                {
+                  originalSlideCount: res.originalSlideCount,
+                  finalSlideCount: res.finalSlideCount,
+                  removedSlideNumbers: res.removedSlideNumbers,
+                  chains: res.chains,
+                  ...(writtenPath ? { outputPath: writtenPath } : {}),
+                },
+                null,
+                2,
+              ),
+            },
+          ],
+        };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `Failed to deduplicate PPTX: ${err instanceof Error ? err.message : String(err)}`,
             },
           ],
         };

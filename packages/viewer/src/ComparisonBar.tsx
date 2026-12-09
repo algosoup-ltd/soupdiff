@@ -186,7 +186,7 @@ export function ComparisonBar({
           Replace v1
           <input
             type="file"
-            accept="application/pdf"
+            accept=".pdf,.pptx,.docx,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             style={{ display: "none" }}
             onChange={(e) => {
               const file = e.target.files?.[0];
@@ -200,7 +200,7 @@ export function ComparisonBar({
           Replace v2
           <input
             type="file"
-            accept="application/pdf"
+            accept=".pdf,.pptx,.docx,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             style={{ display: "none" }}
             onChange={(e) => {
               const file = e.target.files?.[0];
