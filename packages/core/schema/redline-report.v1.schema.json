@@ -1,0 +1,189 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://soupdiff.algosoup.ai/schema/redline-report.v1.schema.json",
+  "title": "Soupdiff DocumentRedlineReport v1.0",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "engine",
+    "docAHash",
+    "docBHash",
+    "formatA",
+    "formatB",
+    "status",
+    "readabilityIssues",
+    "coverage",
+    "suppressedMargins",
+    "effectiveOptions",
+    "summary",
+    "syncAnchors",
+    "findings"
+  ],
+  "properties": {
+    "schemaVersion": { "const": "1.0" },
+    "engine": {
+      "type": "object",
+      "required": ["name", "version", "extractor", "durationMs"],
+      "properties": {
+        "name": { "const": "soupdiff" },
+        "version": { "type": "string", "minLength": 1 },
+        "extractor": { "enum": ["pdfjs", "pdfium", "tesseract-ocr", "docx-ooxml", "pptx-ooxml"] },
+        "durationMs": { "type": "number", "minimum": 0 }
+      }
+    },
+    "docAHash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "docBHash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "formatA": { "enum": ["pdf", "docx", "pptx"] },
+    "formatB": { "enum": ["pdf", "docx", "pptx"] },
+    "status": { "enum": ["OK", "PARTIAL", "UNREADABLE", "CANCELLED", "BUDGET_EXCEEDED"] },
+    "readabilityIssues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["code", "side", "pages", "message"],
+        "properties": {
+          "code": {
+            "enum": [
+              "SCANNED_LOW_TEXT_LAYER",
+              "OCR_EMPTY_OR_LOW_CONFIDENCE",
+              "VISUAL_REGION_SKIPPED",
+              "ENCRYPTED_UNREADABLE",
+              "CORRUPT_PDF",
+              "CORRUPT_OOXML",
+              "CANCELLED",
+              "BUDGET_EXCEEDED"
+            ]
+          },
+          "side": { "enum": ["A", "B"] },
+          "pages": { "type": "array", "items": { "type": "integer", "minimum": 1 } },
+          "message": { "type": "string" }
+        }
+      }
+    },
+    "coverage": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["side", "page", "status", "extractor", "charCount", "skippedVisualCount"],
+        "properties": {
+          "side": { "enum": ["A", "B"] },
+          "page": { "type": "integer", "minimum": 1 },
+          "status": { "enum": ["FULL", "OCR_ASSISTED", "PARTIAL", "UNREADABLE"] },
+          "extractor": { "enum": ["pdfjs", "pdfium", "tesseract-ocr", "docx-ooxml", "pptx-ooxml"] },
+          "charCount": { "type": "integer", "minimum": 0 },
+          "meanOcrConfidence": { "type": "number", "minimum": 0, "maximum": 100 },
+          "lowConfidenceWordCount": { "type": "integer", "minimum": 0 },
+          "skippedVisualCount": { "type": "integer", "minimum": 0 },
+          "reason": { "type": "string" }
+        }
+      }
+    },
+    "suppressedMargins": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["side", "band", "signature", "rawTexts", "pages", "sampleRect"],
+        "properties": {
+          "side": { "enum": ["A", "B"] },
+          "band": { "enum": ["top", "bottom"] },
+          "signature": { "type": "string" },
+          "rawTexts": { "type": "array", "items": { "type": "string" } },
+          "pages": { "type": "array", "items": { "type": "integer", "minimum": 1 } },
+          "sampleRect": {
+            "type": "object",
+            "required": ["x0", "y0", "x1", "y1"]
+          }
+        }
+      }
+    },
+    "effectiveOptions": {
+      "type": "object",
+      "required": ["suppressMargins", "ocrMode", "policyApplied"],
+      "properties": {
+        "suppressMargins": { "type": "boolean" },
+        "ocrMode": { "enum": ["off", "auto", "force"] },
+        "policyApplied": { "type": "boolean" }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": [
+        "pagesA",
+        "pagesB",
+        "highRiskChanges",
+        "substantiveTextChanges",
+        "tableChanges",
+        "movedClauses",
+        "renumberedClauses",
+        "marginChanges",
+        "visualChanges",
+        "slideChanges",
+        "duplicateBuildUpSlides",
+        "ignoredPaginationNoiseItems",
+        "unreadablePagesA",
+        "unreadablePagesB"
+      ]
+    },
+    "syncAnchors": { "type": "array" },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "displayIndex",
+          "category",
+          "operation",
+          "location",
+          "classification",
+          "severity",
+          "ruleId",
+          "ruleRationale",
+          "title",
+          "boxesA",
+          "boxesB"
+        ],
+        "properties": {
+          "id": { "type": "string", "pattern": "^f_[0-9a-f]{12}$" },
+          "displayIndex": { "type": "integer", "minimum": 1 },
+          "operation": {
+            "enum": [
+              "INSERT",
+              "DELETE",
+              "REPLACE",
+              "MOVE",
+              "RENUMBER",
+              "SLIDE_INSERT",
+              "SLIDE_DELETE",
+              "SLIDE_REORDER",
+              "SLIDE_DUPLICATE_BUILDUP"
+            ]
+          },
+          "location": {
+            "enum": [
+              "PROSE",
+              "TABLE_HEADER",
+              "TABLE_CELL",
+              "TABLE_ROW",
+              "TABLE_WHOLE",
+              "VISUAL_REGION",
+              "MARGIN",
+              "SLIDE_SHAPE",
+              "SLIDE_NOTES",
+              "SLIDE_CHART"
+            ]
+          },
+          "classification": {
+            "enum": ["NUMERIC", "MODAL_NEGATION", "DATE", "TEXT", "VISUAL", "STRUCTURE"]
+          },
+          "severity": { "enum": ["HIGH", "MEDIUM", "LOW"] },
+          "ruleId": { "type": "string", "minLength": 1 },
+          "ruleRationale": { "type": "string", "minLength": 1 },
+          "title": { "type": "string", "minLength": 1 },
+          "boxesA": { "type": "array" },
+          "boxesB": { "type": "array" }
+        }
+      }
+    }
+  }
+}

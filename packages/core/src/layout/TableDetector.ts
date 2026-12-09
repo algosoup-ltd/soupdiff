@@ -241,6 +241,7 @@ export function detectTables(pages: PageGeometry[]): DetectedTablesResult {
       );
       if (headerRowIdx === -1) continue;
 
+      const headerCells: TableCell[] = [];
       const headers = rawMatrix[headerRowIdx]!.map((cellRuns, ci) => {
         const cellRect: Rect = {
           x0: xBounds[ci]!,
@@ -249,8 +250,29 @@ export function detectTables(pages: PageGeometry[]): DetectedTablesResult {
           y1: yBounds[headerRowIdx + 1]!,
         };
         const merged = mergeCellRuns(cellRuns, page.pageIndex, cellRect);
-        return merged.text || `Column ${ci + 1}`;
+        const headerText = merged.text || `Column ${ci + 1}`;
+        headerCells.push({
+          colIndex: ci,
+          colHeader: headerText,
+          text: merged.text,
+          spans: merged.spans,
+          rect: merged.rect,
+          pageIndex: page.pageIndex,
+        });
+        return headerText;
       });
+
+      const headerRow: TableRow = {
+        rowKey: normalizeRowKey(headerCells),
+        cells: headerCells,
+        pageIndex: page.pageIndex,
+        rect: {
+          x0: xBounds[0]!,
+          y0: yBounds[headerRowIdx]!,
+          x1: xBounds[colCount]!,
+          y1: yBounds[headerRowIdx + 1]!,
+        },
+      };
 
       const rows: TableRow[] = [];
       for (let ri = headerRowIdx + 1; ri < rowCount; ri++) {
@@ -295,6 +317,7 @@ export function detectTables(pages: PageGeometry[]): DetectedTablesResult {
           id: `T-${tableSeq}`,
           title,
           headers,
+          headerRow,
           rows,
           pageRange: [page.pageIndex, page.pageIndex],
         });

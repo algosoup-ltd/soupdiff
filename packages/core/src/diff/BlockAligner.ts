@@ -1,17 +1,59 @@
 import type {
+  ComparisonPolicy,
   ParagraphBlock,
   RedlineFinding,
   ScrollSyncAnchor,
   SeamAnchor,
 } from "../types/index.js";
 import { groupRenumberingEvents, type RenumberingEvent } from "./RenumberingGrouper.js";
-import { classifyEdit } from "./SemanticEscalator.js";
+import { classifyEdit, classifyWholeBlockPayload } from "./SemanticEscalator.js";
 import { diffTokens, resolveSpansToPageBoxes } from "./TokenDiffer.js";
 
 export interface ParagraphDiffResult {
-  findings: Omit<RedlineFinding, "id">[];
+  findings: Omit<RedlineFinding, "id" | "displayIndex">[];
   syncAnchors: ScrollSyncAnchor[];
   renumberedClauses: number;
+}
+
+/**
+ * Computes exact inversion count per matched substantive pair in O(N log N) time
+ * via a 2-pass Fenwick Tree (Binary Indexed Tree), replacing the prior O(N^2) loop.
+ */
+function countPairInversionsFenwick(pairs: BlockPair[]): Int32Array {
+  const n = pairs.length;
+  const counts = new Int32Array(n);
+  if (n <= 1) return counts;
+
+  const sortedB = pairs.map((p, i) => ({ b: p.idxB, i })).sort((x, y) => x.b - y.b);
+  const rank = new Int32Array(n);
+  for (let r = 0; r < n; r++) {
+    rank[sortedB[r]!.i] = r + 1;
+  }
+
+  const bit = new Int32Array(n + 2);
+  const add = (idx: number, delta: number) => {
+    for (let x = idx; x <= n; x += x & -x) bit[x] = bit[x]! + delta;
+  };
+  const sum = (idx: number): number => {
+    let s = 0;
+    for (let x = idx; x > 0; x -= x & -x) s += bit[x]!;
+    return s;
+  };
+
+  for (let i = 0; i < n; i++) {
+    const r = rank[i]!;
+    counts[i] = i - sum(r);
+    add(r, 1);
+  }
+
+  bit.fill(0);
+  for (let i = n - 1; i >= 0; i--) {
+    const r = rank[i]!;
+    counts[i] = counts[i]! + sum(r - 1);
+    add(r, 1);
+  }
+
+  return counts;
 }
 
 function seamAfterBlock(block: ParagraphBlock): SeamAnchor | undefined {
@@ -95,6 +137,7 @@ interface BlockPair {
 export function diffParagraphBlocks(
   blocksA: ParagraphBlock[],
   blocksB: ParagraphBlock[],
+  policy?: ComparisonPolicy,
 ): ParagraphDiffResult {
   const matchedA = new Set<number>();
   const matchedB = new Set<number>();
@@ -256,6 +299,7 @@ export function diffParagraphBlocks(
     (p) => isSubstantiveBlock(blocksA[p.idxA]!) && isSubstantiveBlock(blocksB[p.idxB]!),
   );
   const movedSet = new Set<BlockPair>();
+  const inversionCounts = countPairInversionsFenwick(substantivePairs);
   for (let i = 0; i < substantivePairs.length; i++) {
     const p = substantivePairs[i]!;
     const a = blocksA[p.idxA]!;
@@ -264,20 +308,13 @@ export function diffParagraphBlocks(
       a.headingPrefix !== undefined &&
       b.headingPrefix !== undefined &&
       a.headingPrefix !== b.headingPrefix;
-
-    let inversions = 0;
-    for (const other of substantivePairs) {
-      if (other === p) continue;
-      if ((other.idxA < p.idxA && other.idxB > p.idxB) || (other.idxA > p.idxA && other.idxB < p.idxB)) {
-        inversions++;
-      }
-    }
+    const inversions = inversionCounts[i]!;
     if (inversions >= 2 || (prefixChanged && inversions >= 1)) {
       movedSet.add(p);
     }
   }
 
-  const findings: Omit<RedlineFinding, "id">[] = [];
+  const findings: Omit<RedlineFinding, "id" | "displayIndex">[] = [];
   const renumberingEvents: RenumberingEvent[] = [];
 
   // Emit diffs for every matched pair that either moved, renumbered, or changed body tokens.
@@ -304,7 +341,12 @@ export function diffParagraphBlocks(
     if (isMoved) {
       findings.push({
         category: "CLAUSE_MOVED",
+        operation: "MOVE",
+        location: "PROSE",
+        classification: "STRUCTURE",
         severity: "MEDIUM",
+        ruleId: "CORE_CLAUSE_MOVED",
+        ruleRationale: `Clause relocated from p.${a.pageRange[0] + 1} to p.${b.pageRange[0] + 1}.`,
         title: `Clause moved: ${clauseTag}`,
         beforeText: a.text.slice(0, 140),
         afterText: b.text.slice(0, 140),
@@ -337,7 +379,6 @@ export function diffParagraphBlocks(
     }
 
     // Coalesce multiple benign non-HIGH edits on a single short ALL-CAPS banner/title line
-    // (e.g. "UNAUDITED BASELINE · FY 2026 (DRAFT 1)" -> "UNAUDITED RESTATEMENT · FY 2026 (DRAFT 2)")
     // into one unified heading finding instead of fragmenting into micro-diffs.
     const rawA = a.text.slice(offsetA);
     const rawB = b.text.slice(offsetB);
@@ -351,7 +392,7 @@ export function diffParagraphBlocks(
 
     const classifiedHunks = hunks.map((h) => ({
       h,
-      cls: classifyEdit(h.beforeText, h.afterText, h.contextBefore, h.contextAfter),
+      cls: classifyEdit(h.beforeText, h.afterText, h.contextBefore, h.contextAfter, "TEXT_EDIT", policy),
     }));
 
     if (isShortBannerLine && classifiedHunks.every((c) => c.cls.severity !== "HIGH")) {
@@ -365,7 +406,12 @@ export function diffParagraphBlocks(
       const mergedAfter = spanB ? b.text.slice(spanB[0], spanB[1]).trim() : rawB.trim();
       findings.push({
         category: "TEXT_EDIT",
+        operation: "REPLACE",
+        location: "PROSE",
+        classification: "TEXT",
         severity: "MEDIUM",
+        ruleId: "CORE_BANNER_EDIT",
+        ruleRationale: "Coalesced short uppercase banner/title line edits.",
         title: `Banner edited: "${mergedBefore.slice(0, 42)}${mergedBefore.length > 42 ? "…" : ""}" → "${mergedAfter.slice(0, 42)}${mergedAfter.length > 42 ? "…" : ""}"`,
         beforeText: mergedBefore,
         afterText: mergedAfter,
@@ -389,11 +435,17 @@ export function diffParagraphBlocks(
 
       findings.push({
         category: cls.category,
+        operation: h.kind === "insert" ? "INSERT" : h.kind === "delete" ? "DELETE" : "REPLACE",
+        location: "PROSE",
+        classification: cls.classification,
         severity: cls.severity,
+        ruleId: cls.ruleId,
+        ruleRationale: cls.ruleRationale,
         title: cls.headline,
         beforeText: h.contextBefore || h.beforeText || undefined,
         afterText: h.contextAfter || h.afterText || undefined,
         contextLabel: isMoved ? `${clauseTag} (inside moved clause)` : clauseTag,
+        numericDelta: cls.numericDelta,
         boxesA,
         boxesB,
       });
@@ -495,14 +547,21 @@ export function diffParagraphBlocks(
           ? `clause ${b.headingPrefix}`
           : "paragraph";
 
+    const payloadCls = classifyWholeBlockPayload(combinedText, "INSERT", "PROSE", policy);
     findings.push({
       category: "TEXT_EDIT",
-      severity: "MEDIUM",
+      operation: "INSERT",
+      location: "PROSE",
+      classification: payloadCls.classification,
+      severity: payloadCls.severity,
+      ruleId: payloadCls.ruleId,
+      ruleRationale: payloadCls.ruleRationale,
       title: `Inserted ${leadLabel}: "${combinedText.slice(0, 68)}${combinedText.length > 68 ? "…" : ""}"`,
       afterText: combinedText,
       contextLabel: b.headingPrefix
         ? `${groupedBlocks.length > 1 ? "Section" : "Clause"} ${b.headingPrefix} · p.${b.pageRange[0] + 1}`
         : `Inserted on p.${b.pageRange[0] + 1}`,
+      numericDelta: payloadCls.numericDelta,
       boxesA: [],
       boxesB: combinedBoxes,
       anchorA,
@@ -552,14 +611,21 @@ export function diffParagraphBlocks(
           ? `clause ${a.headingPrefix}`
           : "paragraph";
 
+    const payloadCls = classifyWholeBlockPayload(combinedText, "DELETE", "PROSE", policy);
     findings.push({
       category: "TEXT_EDIT",
-      severity: "MEDIUM",
+      operation: "DELETE",
+      location: "PROSE",
+      classification: payloadCls.classification,
+      severity: payloadCls.severity,
+      ruleId: payloadCls.ruleId,
+      ruleRationale: payloadCls.ruleRationale,
       title: `Removed ${leadLabel}: "${combinedText.slice(0, 68)}${combinedText.length > 68 ? "…" : ""}"`,
       beforeText: combinedText,
       contextLabel: a.headingPrefix
         ? `${groupedBlocks.length > 1 ? "Section" : "Clause"} ${a.headingPrefix} · p.${a.pageRange[0] + 1}`
         : `Removed from p.${a.pageRange[0] + 1}`,
+      numericDelta: payloadCls.numericDelta,
       boxesA: combinedBoxes,
       boxesB: [],
       anchorB,

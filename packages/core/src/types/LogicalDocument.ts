@@ -41,6 +41,8 @@ export interface TableBlock {
   id: string;
   title?: string;
   headers: string[];
+  /** Preserves full header cell geometry so header edits (e.g. USD->EUR) and headerless split continuations never lose data. */
+  headerRow?: TableRow;
   rows: TableRow[];
   pageRange: [number, number];
 }

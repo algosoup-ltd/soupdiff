@@ -72,13 +72,34 @@ export function stitchSplitTables(
 
     if (consecutivePages && (headersMatch || sameColCountHeaderless)) {
       if (headersMatch) {
-        // Continuation repeated the header row (already stored in cur.headers, not cur.rows):
+        // Continuation repeated the header row (already stored in cur.headers/headerRow, not cur.rows):
         // simply append cur.rows cleanly so the repeated header is suppressed!
         prev.rows.push(...cur.rows);
       } else {
-        // Headerless continuation: cur.headers was actually the first data row on page p+1!
-        // Re-map cur.rows directly (headers stay prev.headers).
-        prev.rows.push(...cur.rows);
+        // Headerless continuation: cur.headerRow was actually the first data row on page p+1!
+        // Re-map its cells against prev.headers and prepend before cur.rows so Row 1 is never dropped.
+        if (cur.headerRow) {
+          const promotedCells = cur.headerRow.cells.map((cell, ci) => ({
+            ...cell,
+            colHeader: prev.headers[ci] ?? cell.colHeader,
+          }));
+          const firstNonEmpty = promotedCells.find((c) => c.text.trim().length > 0)?.text ?? "";
+          prev.rows.push({
+            ...cur.headerRow,
+            rowKey:
+              cur.headerRow.rowKey || firstNonEmpty.toLowerCase().replace(/\s+/g, " "),
+            cells: promotedCells,
+          });
+        }
+        for (const r of cur.rows) {
+          prev.rows.push({
+            ...r,
+            cells: r.cells.map((cell, ci) => ({
+              ...cell,
+              colHeader: prev.headers[ci] ?? cell.colHeader,
+            })),
+          });
+        }
       }
       prev.pageRange[1] = cur.pageRange[1];
       continue;

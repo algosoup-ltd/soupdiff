@@ -234,7 +234,8 @@ describe("Batch 2A — Borderless Tables, Split Multi-Page Tables, Renumbering C
         .map((i) => ("str" in i ? i.str : ""))
         .join(" ");
       expect(coverText).toContain("REDLINE AUDIT SUMMARY");
-      expect(coverText).toContain("F-001");
+      expect(coverText).toMatch(/f_[0-9a-f]{12}/);
+      expect(coverText).toContain(report.findings[0]!.id);
 
       let totalAnnotations = 0;
       for (let p = 2; p <= doc.numPages; p++) {

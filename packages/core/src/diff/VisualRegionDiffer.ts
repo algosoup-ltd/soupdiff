@@ -131,19 +131,31 @@ function labelOverlap(a: string, b: string): number {
   return (2 * inter) / (wA.size + wB.size);
 }
 
+export interface VisualDiffResult {
+  findings: Omit<RedlineFinding, "id" | "displayIndex">[];
+  /** 0-based page indices where a matched image lacked luminance data and could not be SSIM-compared. */
+  skippedPagesA: Set<number>;
+  skippedPagesB: Set<number>;
+}
+
 /**
  * V1 Localised Visual Region Differ:
  * Pairs embedded raster figures, wet-ink signatures, corporate seals, and charts across v1 and v2
  * by caption/label context and aspect ratio (immune to cross-page reflow!), then computes local
- * SSIM over 16x16 luminance grids. Only genuinely altered or added/removed visuals fire findings.
+ * SSIM over 16x16 luminance grids. Any matched visual missing luminance data is surfaced in
+ * `skippedPagesA`/`skippedPagesB` so the report escalates to PARTIAL instead of silently passing.
  */
 export function diffVisualRegions(
   pagesA: PageGeometry[],
   pagesB: PageGeometry[],
-): Omit<RedlineFinding, "id">[] {
+): VisualDiffResult {
+  const skippedPagesA = new Set<number>();
+  const skippedPagesB = new Set<number>();
   const visA = collectVisuals(pagesA);
   const visB = collectVisuals(pagesB);
-  if (visA.length === 0 && visB.length === 0) return [];
+  if (visA.length === 0 && visB.length === 0) {
+    return { findings: [], skippedPagesA, skippedPagesB };
+  }
 
   const matchedA = new Set<number>();
   const matchedB = new Set<number>();
@@ -177,21 +189,33 @@ export function diffVisualRegions(
     pairs.push({ a: visA[c.i]!, b: visB[c.j]! });
   }
 
-  const findings: Omit<RedlineFinding, "id">[] = [];
+  const findings: Omit<RedlineFinding, "id" | "displayIndex">[] = [];
 
   for (const { a, b } of pairs) {
-    if (!a.image.lumaGrid || !b.image.lumaGrid) continue;
+    if (!a.image.lumaGrid || !b.image.lumaGrid) {
+      if (!a.image.lumaGrid) skippedPagesA.add(a.pageIndex);
+      if (!b.image.lumaGrid) skippedPagesB.add(b.pageIndex);
+      continue;
+    }
     const ssim = computeGridSsim(a.image.lumaGrid, b.image.lumaGrid);
     if (ssim >= 0.96) continue; // Identical or imperceptible compression jitter -> stay quiet!
 
     const isHigh = a.isSignatureOrSeal || b.isSignatureOrSeal;
     const pctChanged = Math.round((1 - ssim) * 100);
     const kindWord = isHigh ? "Signature / seal altered" : "Visual figure / chart altered";
-    const labelSuffix = (b.nearbyLabel || a.nearbyLabel) ? ` — "${(b.nearbyLabel || a.nearbyLabel).slice(0, 40)}"` : "";
+    const labelSuffix =
+      b.nearbyLabel || a.nearbyLabel
+        ? ` — "${(b.nearbyLabel || a.nearbyLabel).slice(0, 40)}"`
+        : "";
 
     findings.push({
       category: "VISUAL_REGION",
+      operation: "REPLACE",
+      location: "VISUAL_REGION",
+      classification: "VISUAL",
       severity: isHigh ? "HIGH" : "MEDIUM",
+      ruleId: isHigh ? "CORE_VISUAL_SIGNATURE_DELTA" : "CORE_VISUAL_FIGURE_DELTA",
+      ruleRationale: `16x16 tile SSIM dropped to ${ssim.toFixed(2)} (< 0.96 threshold).`,
       title: `${kindWord} (SSIM ${ssim.toFixed(2)}, ~${pctChanged}% visual delta)${labelSuffix}`,
       beforeText: `SSIM baseline (${a.image.pixelWidth}×${a.image.pixelHeight}px)`,
       afterText: `SSIM ${ssim.toFixed(2)} (${b.image.pixelWidth}×${b.image.pixelHeight}px)`,
@@ -212,7 +236,12 @@ export function diffVisualRegions(
     };
     findings.push({
       category: "VISUAL_REGION",
+      operation: "INSERT",
+      location: "VISUAL_REGION",
+      classification: "VISUAL",
       severity: b.isSignatureOrSeal ? "HIGH" : "MEDIUM",
+      ruleId: b.isSignatureOrSeal ? "CORE_VISUAL_SIGNATURE_INSERTED" : "CORE_VISUAL_INSERTED",
+      ruleRationale: "Embedded graphic present only in Document B.",
       title: `Visual region added: ${b.nearbyLabel || `${Math.round(b.widthPt)}×${Math.round(b.heightPt)}pt figure`}`,
       afterText: `Added graphic (${b.image.pixelWidth}×${b.image.pixelHeight}px)`,
       contextLabel: `Visual Region · inserted on p.${b.pageIndex + 1}`,
@@ -233,7 +262,12 @@ export function diffVisualRegions(
     };
     findings.push({
       category: "VISUAL_REGION",
+      operation: "DELETE",
+      location: "VISUAL_REGION",
+      classification: "VISUAL",
       severity: a.isSignatureOrSeal ? "HIGH" : "MEDIUM",
+      ruleId: a.isSignatureOrSeal ? "CORE_VISUAL_SIGNATURE_DELETED" : "CORE_VISUAL_DELETED",
+      ruleRationale: "Embedded graphic present only in Document A.",
       title: `Visual region removed: ${a.nearbyLabel || `${Math.round(a.widthPt)}×${Math.round(a.heightPt)}pt figure`}`,
       beforeText: `Removed graphic (${a.image.pixelWidth}×${a.image.pixelHeight}px)`,
       contextLabel: `Visual Region · removed from p.${a.pageIndex + 1}`,
@@ -243,5 +277,5 @@ export function diffVisualRegions(
     });
   });
 
-  return findings;
+  return { findings, skippedPagesA, skippedPagesB };
 }

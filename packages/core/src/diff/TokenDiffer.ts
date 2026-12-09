@@ -38,8 +38,79 @@ export function tokenizeText(text: string): WordToken[] {
 type EditOp = { type: "equal"; a: number; b: number } | { type: "delete"; a: number } | { type: "insert"; b: number };
 
 /**
- * Deterministic LCS/Myers-style word diff on token arrays.
- * For typical paragraph lengths (<300 words), exact DP is <1ms and 100% deterministic.
+ * O((N+M)D) Myers diff fallback for very long revised clauses where the O(N*M) DP table
+ * would exceed 160,000 cells, preventing fallback to wholesale delete + wholesale insert.
+ */
+function myersDiffMid(
+  a: WordToken[],
+  b: WordToken[],
+  prefix: number,
+  midN: number,
+  midM: number,
+  maxD = 2000,
+): EditOp[] | null {
+  const max = Math.min(midN + midM, maxD);
+  const offset = max;
+  const v = new Int32Array(2 * max + 1);
+  const trace: Int32Array[] = [];
+
+  for (let d = 0; d <= max; d++) {
+    trace.push(new Int32Array(v));
+    for (let k = -d; k <= d; k += 2) {
+      let x: number;
+      if (k === -d || (k !== d && v[offset + k - 1]! < v[offset + k + 1]!)) {
+        x = v[offset + k + 1]!;
+      } else {
+        x = v[offset + k - 1]! + 1;
+      }
+      let y = x - k;
+      while (x < midN && y < midM && a[prefix + x]!.text === b[prefix + y]!.text) {
+        x++;
+        y++;
+      }
+      v[offset + k] = x;
+      if (x >= midN && y >= midM) {
+        const rev: EditOp[] = [];
+        let bx = midN;
+        let by = midM;
+        for (let step = d; step > 0; step--) {
+          const prev = trace[step]!;
+          const bk = bx - by;
+          const prevK =
+            bk === -step || (bk !== step && prev[offset + bk - 1]! < prev[offset + bk + 1]!)
+              ? bk + 1
+              : bk - 1;
+          const prevX = prev[offset + prevK]!;
+          const prevY = prevX - prevK;
+          while (bx > prevX && by > prevY) {
+            rev.push({ type: "equal", a: prefix + bx - 1, b: prefix + by - 1 });
+            bx--;
+            by--;
+          }
+          if (bx === prevX) {
+            rev.push({ type: "insert", b: prefix + by - 1 });
+            by--;
+          } else {
+            rev.push({ type: "delete", a: prefix + bx - 1 });
+            bx--;
+          }
+        }
+        while (bx > 0 && by > 0) {
+          rev.push({ type: "equal", a: prefix + bx - 1, b: prefix + by - 1 });
+          bx--;
+          by--;
+        }
+        rev.reverse();
+        return rev;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Deterministic LCS/Myers word diff on token arrays.
+ * Uses exact DP for typical paragraphs (<400 words) and O((N+M)D) Myers diff for long clauses.
  */
 function diffTokenArrays(a: WordToken[], b: WordToken[]): EditOp[] {
   const n = a.length;
@@ -99,6 +170,14 @@ function diffTokenArrays(a: WordToken[], b: WordToken[]): EditOp[] {
     }
     while (i < midN) ops.push({ type: "delete", a: prefix + i++ });
     while (j < midM) ops.push({ type: "insert", b: prefix + j++ });
+  } else if (midN > 0 && midM > 0) {
+    const myersOps = myersDiffMid(a, b, prefix, midN, midM);
+    if (myersOps) {
+      ops.push(...myersOps);
+    } else {
+      for (let i = 0; i < midN; i++) ops.push({ type: "delete", a: prefix + i });
+      for (let j = 0; j < midM; j++) ops.push({ type: "insert", b: prefix + j });
+    }
   } else {
     for (let i = 0; i < midN; i++) ops.push({ type: "delete", a: prefix + i });
     for (let j = 0; j < midM; j++) ops.push({ type: "insert", b: prefix + j });

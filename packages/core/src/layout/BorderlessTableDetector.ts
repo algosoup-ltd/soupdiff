@@ -288,11 +288,34 @@ export function detectBorderlessTables(
         return cols;
       };
 
-      const headerCols = assignCols(band[0]!);
+      const headerLine = band[0]!;
+      const headerCols = assignCols(headerLine);
+      const headerCells: TableCell[] = [];
       const headers = headerCols.map((runs, ci) => {
         const merged = buildSpans(runs, page.pageIndex);
-        return merged.text || `Column ${ci + 1}`;
+        const headerText = merged.text || `Column ${ci + 1}`;
+        headerCells.push({
+          colIndex: ci,
+          colHeader: headerText,
+          text: merged.text,
+          spans: merged.spans,
+          rect: merged.rect,
+          pageIndex: page.pageIndex,
+        });
+        return headerText;
       });
+      const headerFirstNonEmpty = headerCells.find((c) => c.text.length > 0)?.text ?? "";
+      const headerRow: TableRow = {
+        rowKey: headerFirstNonEmpty.toLowerCase().replace(/\s+/g, " "),
+        cells: headerCells,
+        pageIndex: page.pageIndex,
+        rect: {
+          x0: Math.min(...headerLine.segments.map((s) => s.rect.x0)),
+          y0: headerLine.y0,
+          x1: Math.max(...headerLine.segments.map((s) => s.rect.x1)),
+          y1: headerLine.y1,
+        },
+      };
 
       const rows: TableRow[] = [];
       for (let ri = 1; ri < band.length; ri++) {
@@ -338,6 +361,7 @@ export function detectBorderlessTables(
           id: `BT-${seq}`,
           title,
           headers,
+          headerRow,
           rows,
           pageRange: [page.pageIndex, page.pageIndex],
         });

@@ -1,7 +1,7 @@
 import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
 import {
-  compareDocumentGeometries,
-  type DocumentGeometry,
+  comparePdfs,
+  type OcrPageAdapter,
   type PageGeometry,
   type PdfRedlineReport,
   type TextRun,
@@ -17,6 +17,12 @@ export interface LocalBrowserOcrOptions {
   language?: string;
   /** Rasterisation scale relative to 72pt PDF units (default `2.0` ≈ 144 DPI). */
   renderScale?: number;
+  /** Selective ("auto", default — only OCRs low-text pages) or full ("force"). */
+  mode?: "auto" | "force";
+  /** Optional passwords for encrypted PDFs. */
+  passwords?: { a?: string; b?: string };
+  /** Cooperative cancellation signal; terminates Tesseract worker immediately on abort. */
+  signal?: AbortSignal;
   /** Live progress callback for UI feedback. */
   onProgress?: (stageLabel: string, progress: number) => void;
 }
@@ -74,15 +80,34 @@ function buildCharOffsets(word: TesseractWordLike, scale: number): number[] {
 function mapTesseractBlocksToRuns(
   blocks: TesseractBlockLike[] | null | undefined,
   scale: number,
-): TextRun[] {
-  if (!blocks) return [];
+): {
+  runs: TextRun[];
+  meanConfidence: number;
+  lowConfidenceWordCount: number;
+  droppedWordCount: number;
+} {
+  if (!blocks) {
+    return { runs: [], meanConfidence: 0, lowConfidenceWordCount: 0, droppedWordCount: 0 };
+  }
   const runs: TextRun[] = [];
+  let confSum = 0;
+  let lowConfidenceWordCount = 0;
+  let droppedWordCount = 0;
+
   for (const block of blocks) {
     for (const para of block.paragraphs ?? []) {
       for (const line of para.lines ?? []) {
         for (const word of line.words ?? []) {
           const text = word.text.trim();
-          if (!text || word.confidence < 30) continue;
+          if (!text) continue;
+          if (word.confidence < 30) {
+            droppedWordCount += 1;
+            continue;
+          }
+          if (word.confidence < 50) {
+            lowConfidenceWordCount += 1;
+          }
+          confSum += word.confidence;
           const x0 = word.bbox.x0 / scale;
           const y0 = word.bbox.y0 / scale;
           const x1 = word.bbox.x1 / scale;
@@ -100,7 +125,8 @@ function mapTesseractBlocksToRuns(
       }
     }
   }
-  return runs;
+  const meanConfidence = runs.length > 0 ? confSum / runs.length : 0;
+  return { runs, meanConfidence, lowConfidenceWordCount, droppedWordCount };
 }
 
 async function renderPdfPageToCanvas(
@@ -126,92 +152,129 @@ async function renderPdfPageToCanvas(
 }
 
 /**
- * Lazily loads `tesseract.js` WASM strictly on demand (0 KB added to digital PDF diffs),
- * runs 100% client-side OCR across both scanned PDFs, converts word boxes directly into
- * `soupdiff` top-down PDF-point `DocumentGeometry`, and runs the full reflow & semantic pipeline.
+ * Creates a selective per-page browser WASM OCR adapter (`OcrPageAdapter`) that lazily loads
+ * `tesseract.js` ONLY when scanned pages require OCR and terminates cleanly on `AbortSignal`.
+ */
+export function createBrowserTesseractOcrAdapter(
+  options: Pick<LocalBrowserOcrOptions, "assetBaseUrl" | "renderScale" | "onProgress"> = {},
+): OcrPageAdapter {
+  return {
+    async ocrPages(pdfBytes, pageIndices, runOpts) {
+      const result = new Map<number, PageGeometry>();
+      if (pageIndices.length === 0 || runOpts.signal?.aborted) return result;
+
+      ensurePdfWorker();
+      const scale = options.renderScale ?? (runOpts.dpi ? runOpts.dpi / 72 : 2.0);
+      const language = runOpts.lang ?? "eng";
+
+      options.onProgress?.("Loading local Tesseract WASM engine…", 0.08);
+      const tesseractMod = await import("tesseract.js");
+      const createWorker =
+        tesseractMod.createWorker ??
+        (tesseractMod as unknown as { default?: typeof tesseractMod }).default?.createWorker;
+      if (typeof createWorker !== "function") {
+        throw new Error("tesseract.js createWorker export unavailable in browser bundle.");
+      }
+
+      const base = options.assetBaseUrl?.replace(/\/$/, "");
+      const workerOpts: Record<string, unknown> = {};
+      if (base) {
+        workerOpts.workerPath = `${base}/worker.min.js`;
+        workerOpts.corePath = base;
+        workerOpts.langPath = base;
+        workerOpts.gzip = true;
+      }
+
+      const [doc, worker] = await Promise.all([
+        pdfjsLib.getDocument({ data: pdfBytes.slice() }).promise,
+        createWorker(language, 1, workerOpts as Parameters<typeof createWorker>[2]),
+      ]);
+
+      const onAbort = () => {
+        void worker.terminate();
+      };
+      runOpts.signal?.addEventListener("abort", onAbort, { once: true });
+
+      try {
+        for (let i = 0; i < pageIndices.length; i++) {
+          if (runOpts.signal?.aborted) break;
+          const pageIdx = pageIndices[i]!;
+          const pageNum = pageIdx + 1;
+          options.onProgress?.(
+            `OCR page ${pageNum} (${i + 1}/${pageIndices.length}, 0 bytes uploaded)…`,
+            0.15 + (i / Math.max(1, pageIndices.length)) * 0.75,
+          );
+          const { canvas, pdfWidth, pdfHeight } = await renderPdfPageToCanvas(doc, pageNum, scale);
+          try {
+            const recognized = await worker.recognize(canvas, {}, { blocks: true });
+            const mapped = mapTesseractBlocksToRuns(
+              recognized.data.blocks as unknown as TesseractBlockLike[] | null,
+              scale,
+            );
+            result.set(pageIdx, {
+              pageIndex: pageIdx,
+              width: pdfWidth,
+              height: pdfHeight,
+              runs: mapped.runs,
+              segments: [],
+              imageRects: [],
+              images: [],
+              extractor: "tesseract-ocr",
+              ocrMetadata: {
+                meanConfidence: mapped.meanConfidence,
+                lowConfidenceWordCount: mapped.lowConfidenceWordCount,
+                droppedWordCount: mapped.droppedWordCount,
+              },
+            });
+          } finally {
+            canvas.width = 0;
+            canvas.height = 0;
+          }
+          runOpts.onProgress?.(i + 1, pageIndices.length);
+        }
+      } finally {
+        runOpts.signal?.removeEventListener("abort", onAbort);
+        await Promise.allSettled([worker.terminate(), doc.destroy()]);
+      }
+
+      return result;
+    },
+  };
+}
+
+/**
+ * Runs selective local browser WASM OCR (`mode: "auto"` by default — only OCRing low-text pages
+ * while preserving native digital text, vector borders, and visual SSIM on digital pages).
+ * Fail-closed: empty or sub-threshold OCR always surfaces PARTIAL/UNREADABLE instead of OK.
  */
 export async function runLocalBrowserOcr(
   pdfA: Uint8Array,
   pdfB: Uint8Array,
   options: LocalBrowserOcrOptions = {},
 ): Promise<PdfRedlineReport> {
-  const startedAt = Date.now();
-  const scale = options.renderScale ?? 2.0;
-  const language = options.language ?? "eng";
-  const reportProgress = options.onProgress;
+  const adapter = createBrowserTesseractOcrAdapter({
+    assetBaseUrl: options.assetBaseUrl,
+    renderScale: options.renderScale,
+    onProgress: options.onProgress,
+  });
 
-  ensurePdfWorker();
-  reportProgress?.("Loading local Tesseract WASM engine…", 0.06);
-
-  // Dynamic import keeps digital PDF bundle 0 KB heavier until OCR is explicitly requested.
-  const tesseractMod = await import("tesseract.js");
-  const createWorker =
-    tesseractMod.createWorker ?? (tesseractMod as unknown as { default?: typeof tesseractMod }).default?.createWorker;
-  if (typeof createWorker !== "function") {
-    throw new Error("tesseract.js createWorker export unavailable in browser bundle.");
-  }
-
-  const base = options.assetBaseUrl?.replace(/\/$/, "");
-  const workerOpts: Record<string, unknown> = {};
-  if (base) {
-    workerOpts.workerPath = `${base}/worker.min.js`;
-    workerOpts.corePath = base;
-    workerOpts.langPath = base;
-    workerOpts.gzip = true;
-  }
-
-  const [docA, docB, worker] = await Promise.all([
-    pdfjsLib.getDocument({ data: pdfA.slice() }).promise,
-    pdfjsLib.getDocument({ data: pdfB.slice() }).promise,
-    createWorker(language, 1, workerOpts as Parameters<typeof createWorker>[2]),
-  ]);
-
-  try {
-    const totalPages = docA.numPages + docB.numPages;
-    let donePages = 0;
-
-    const ocrDocument = async (
-      doc: pdfjsLib.PDFDocumentProxy,
-      sideLabel: "v1" | "v2",
-    ): Promise<DocumentGeometry> => {
-      const pages: PageGeometry[] = [];
-      for (let p = 1; p <= doc.numPages; p++) {
-        reportProgress?.(
-          `OCR ${sideLabel} · page ${p} of ${doc.numPages} (0 bytes uploaded)…`,
-          0.14 + (donePages / Math.max(1, totalPages)) * 0.76,
-        );
-        const { canvas, pdfWidth, pdfHeight } = await renderPdfPageToCanvas(doc, p, scale);
-        const recognized = await worker.recognize(canvas, {}, { blocks: true });
-        const runs = mapTesseractBlocksToRuns(
-          recognized.data.blocks as unknown as TesseractBlockLike[] | null,
-          scale,
-        );
-        pages.push({
-          pageIndex: p - 1,
-          width: pdfWidth,
-          height: pdfHeight,
-          runs,
-          segments: [],
-          imageRects: [],
-          images: [],
-        });
-        donePages++;
+  const report = await comparePdfs(pdfA, pdfB, {
+    ocrMode: options.mode ?? "auto",
+    ocrLang: options.language ?? "eng",
+    ocrDpi: Math.round((options.renderScale ?? 2.0) * 72),
+    ocrAdapter: adapter,
+    passwords: options.passwords,
+    signal: options.signal,
+    onProgress: (stage, pct) => {
+      if (stage === "aligning_blocks" || stage === "diffing_tokens") {
+        options.onProgress?.("Aligning OCR clauses & escalating risk…", 0.92);
+      } else if (stage === "done") {
+        options.onProgress?.("Local OCR complete", 1);
+      } else if (stage === "extracting") {
+        options.onProgress?.("Inspecting digital text layers…", Math.min(0.15, pct));
       }
-      return { pages, extractor: "tesseract-ocr" };
-    };
+    },
+  });
 
-    const geomA = await ocrDocument(docA, "v1");
-    const geomB = await ocrDocument(docB, "v2");
-
-    reportProgress?.("Aligning OCR clauses & escalating risk…", 0.94);
-    const report = compareDocumentGeometries(geomA, geomB, {
-      extractorName: "tesseract-ocr",
-      skipReadabilityGuard: true,
-      startedAt,
-    });
-    reportProgress?.("Local OCR complete", 1);
-    return report;
-  } finally {
-    await Promise.allSettled([worker.terminate(), docA.destroy(), docB.destroy()]);
-  }
+  return report;
 }

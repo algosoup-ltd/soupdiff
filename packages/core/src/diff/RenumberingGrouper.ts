@@ -16,7 +16,7 @@ export interface RenumberingEvent {
  */
 export function groupRenumberingEvents(
   events: RenumberingEvent[],
-): { findings: Omit<RedlineFinding, "id">[]; totalRenumbered: number } {
+): { findings: Omit<RedlineFinding, "id" | "displayIndex">[]; totalRenumbered: number } {
   if (events.length === 0) {
     return { findings: [], totalRenumbered: 0 };
   }
@@ -36,7 +36,7 @@ export function groupRenumberingEvents(
     }
   }
 
-  const findings: Omit<RedlineFinding, "id">[] = groups.map((group) => {
+  const findings: Omit<RedlineFinding, "id" | "displayIndex">[] = groups.map((group) => {
     const first = group[0]!;
     const last = group[group.length - 1]!;
     const items = group.map((g) => `${g.fromPrefix} → ${g.toPrefix}`);
@@ -53,7 +53,12 @@ export function groupRenumberingEvents(
 
     return {
       category: "CLAUSE_RENUMBERED",
+      operation: "RENUMBER",
+      location: "PROSE",
+      classification: "STRUCTURE",
       severity: "LOW",
+      ruleId: "CORE_RENUMBER_CASCADE",
+      ruleRationale: `${group.length} consecutive clause prefix shift(s) grouped (${unchangedCount} identical body).`,
       title,
       contextLabel: `${unchangedCount}/${group.length} identical body text · ${pageSpan}`,
       boxesA: first.boxesA.slice(0, 1),
