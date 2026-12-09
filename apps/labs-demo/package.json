@@ -4,14 +4,17 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc -p tsconfig.json --noEmit && vite build",
+    "stage:ocr": "node scripts/stageOcrAssets.mjs",
+    "dev": "node scripts/stageOcrAssets.mjs && vite",
+    "build": "node scripts/stageOcrAssets.mjs && tsc -p tsconfig.json --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
     "@algosoup/soupdiff": "workspace:*",
     "@algosoup/soupdiff-viewer": "workspace:*",
+    "@fontsource/ibm-plex-mono": "^5.3.2",
+    "@fontsource/ibm-plex-sans": "^5.3.1",
     "lucide-react": "^0.511.0",
     "pdfjs-dist": "^4.10.38",
     "react": "^19.1.0",
@@ -19,6 +22,7 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.13",
+    "@tesseract.js-data/eng": "^1.0.0",
     "@types/react": "^19.1.2",
     "@types/react-dom": "^19.1.2",
     "@vitejs/plugin-react": "^4.4.1",

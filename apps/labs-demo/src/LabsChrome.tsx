@@ -1,12 +1,22 @@
-import { Moon, ShieldCheck, Sun, Terminal } from "lucide-react";
+import { GitCompareArrows, Layers, Moon, ShieldCheck, Sun, Terminal } from "lucide-react";
+
+export type LabsTab = "compare" | "dedup";
 
 interface LabsChromeProps {
   theme: "paper" | "ink";
+  activeTab: LabsTab;
+  onChangeTab: (tab: LabsTab) => void;
   onToggleTheme: () => void;
   onOpenConnect: () => void;
 }
 
-export function LabsChrome({ theme, onToggleTheme, onOpenConnect }: LabsChromeProps) {
+export function LabsChrome({
+  theme,
+  activeTab,
+  onChangeTab,
+  onToggleTheme,
+  onOpenConnect,
+}: LabsChromeProps) {
   return (
     <header
       style={{
@@ -51,7 +61,44 @@ export function LabsChrome({ theme, onToggleTheme, onOpenConnect }: LabsChromePr
         >
           soupdiff
         </span>
-        <span className="sd-badge sd-badge-neutral">Apache-2.0 · v0.1</span>
+        <span className="sd-badge sd-badge-neutral">Apache-2.0 · v1.0</span>
+
+        <div
+          role="tablist"
+          aria-label="soupdiff tools"
+          style={{
+            display: "inline-flex",
+            padding: "2px",
+            borderRadius: "9999px",
+            border: "1px solid var(--sd-hairline-strong)",
+            background: "var(--sd-paper-mute)",
+            gap: "2px",
+            marginLeft: "4px",
+          }}
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "compare"}
+            className={`sd-btn ${activeTab === "compare" ? "sd-btn-active" : ""}`}
+            style={{ border: "none", padding: "3px 10px", fontSize: "11.5px" }}
+            onClick={() => onChangeTab("compare")}
+          >
+            <GitCompareArrows size={12} />
+            Compare Docs
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "dedup"}
+            className={`sd-btn ${activeTab === "dedup" ? "sd-btn-active" : ""}`}
+            style={{ border: "none", padding: "3px 10px", fontSize: "11.5px" }}
+            onClick={() => onChangeTab("dedup")}
+          >
+            <Layers size={12} />
+            PPTX Deduplicator
+          </button>
+        </div>
       </div>
 
       {/* Right: Zero-upload trust signal + CLI/MCP drawer + Paper/Ink switch */}

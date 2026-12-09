@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useImperativeHandle, useRef, useState } from "react";
 import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
 import type { PdfRedlineReport, RedlineFinding } from "@algosoup/soupdiff";
+import type { PaneGeometryAccess } from "./DiffConnectorsOverlay.js";
+import { RedlineOverlayLayer } from "./RedlineOverlayLayer.js";
 
 let workerConfigured = false;
 function ensurePdfWorker(): void {
@@ -17,6 +19,7 @@ function ensurePdfWorker(): void {
 }
 
 export type ViewMode = "reflow" | "pixel";
+export type LayoutMode = "side-by-side" | "unified";
 
 interface RenderedPageMeta {
   pageNum: number;
@@ -32,6 +35,7 @@ interface PdfCanvasPaneProps {
   counterpartBytes: Uint8Array | null;
   report: PdfRedlineReport | null;
   viewMode: ViewMode;
+  unifiedMode?: boolean;
   zoom: number;
   selectedFindingId: string | null;
   hoveredFindingId: string | null;
@@ -39,50 +43,9 @@ interface PdfCanvasPaneProps {
   onHoverFinding: (findingId: string | null) => void;
   scrollTarget: { page: number; yPt: number; seq: number } | null;
   onPixelStats?: (redPages: number, totalPages: number) => void;
-}
-
-function findingStrokeFill(
-  f: RedlineFinding,
-  side: "A" | "B",
-  isSelected: boolean,
-  isHovered: boolean,
-): { fill: string; stroke: string; strokeWidth: number } {
-  const alpha = isSelected ? 0.34 : isHovered ? 0.28 : 0.17;
-  const sw = isSelected ? 2 : isHovered ? 1.5 : 1;
-
-  if (f.severity === "HIGH") {
-    return {
-      fill: `rgba(217, 119, 6, ${alpha})`,
-      stroke: isSelected ? "#b45309" : "rgba(180, 83, 9, 0.8)",
-      strokeWidth: sw,
-    };
-  }
-  if (f.category === "CLAUSE_MOVED") {
-    return {
-      fill: `rgba(79, 70, 229, ${alpha})`,
-      stroke: isSelected ? "#4338ca" : "rgba(67, 56, 202, 0.78)",
-      strokeWidth: sw,
-    };
-  }
-  if (side === "A" && f.boxesB.length === 0) {
-    return {
-      fill: `rgba(220, 38, 38, ${alpha})`,
-      stroke: isSelected ? "#b91c1c" : "rgba(185, 28, 28, 0.8)",
-      strokeWidth: sw,
-    };
-  }
-  if (side === "B" && f.boxesA.length === 0) {
-    return {
-      fill: `rgba(5, 150, 105, ${alpha})`,
-      stroke: isSelected ? "#047857" : "rgba(4, 120, 87, 0.8)",
-      strokeWidth: sw,
-    };
-  }
-  return {
-    fill: side === "A" ? `rgba(220, 38, 38, ${alpha})` : `rgba(5, 150, 105, ${alpha})`,
-    stroke: side === "A" ? "rgba(185, 28, 28, 0.8)" : "rgba(4, 120, 87, 0.8)",
-    strokeWidth: sw,
-  };
+  geometryRef?: React.Ref<PaneGeometryAccess>;
+  onPaneScroll?: (side: "A" | "B", scrollTop: number) => void;
+  onLayoutReady?: () => void;
 }
 
 export function PdfCanvasPane({
@@ -93,6 +56,7 @@ export function PdfCanvasPane({
   counterpartBytes,
   report,
   viewMode,
+  unifiedMode = false,
   zoom,
   selectedFindingId,
   hoveredFindingId,
@@ -100,9 +64,13 @@ export function PdfCanvasPane({
   onHoverFinding,
   scrollTarget,
   onPixelStats,
+  geometryRef,
+  onPaneScroll,
+  onLayoutReady,
 }: PdfCanvasPaneProps) {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const pageRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const pageCardRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const canvasRefs = useRef<Map<number, HTMLCanvasElement>>(new Map());
   const pixelOverlayRefs = useRef<Map<number, HTMLCanvasElement>>(new Map());
 
@@ -111,8 +79,27 @@ export function PdfCanvasPane({
   const [activePage, setActivePage] = useState<number>(1);
   const [docReadyTick, setDocReadyTick] = useState(0);
 
+  const pagesMetaRef = useRef<RenderedPageMeta[]>([]);
+  pagesMetaRef.current = pagesMeta;
+
+  useImperativeHandle(
+    geometryRef,
+    () => ({
+      getScrollContainer: () => scrollContainerRef.current,
+      getPageCard: (pageNum: number) => pageCardRefs.current.get(pageNum) ?? null,
+      getPagePdfSize: (pageNum: number) => {
+        const meta = pagesMetaRef.current.find((m) => m.pageNum === pageNum);
+        return meta ? { width: meta.pdfWidth, height: meta.pdfHeight } : null;
+      },
+    }),
+    [],
+  );
+
   const pdfDocRef = useRef<Awaited<ReturnType<typeof pdfjsLib.getDocument>["promise"]> | null>(null);
   const otherDocRef = useRef<Awaited<ReturnType<typeof pdfjsLib.getDocument>["promise"]> | null>(null);
+  const renderedWindowRef = useRef<Set<number>>(new Set());
+  const pixelRedPagesRef = useRef<Set<number>>(new Set());
+  const renderTasksRef = useRef<Map<number, { cancel: () => void; promise: Promise<unknown> }>>(new Map());
 
   // Load PDF document(s) cleanly on byte change.
   useEffect(() => {
@@ -171,6 +158,8 @@ export function PdfCanvasPane({
           metas.push({ pageNum: p, pdfWidth: vp.width, pdfHeight: vp.height });
         }
         if (!cancelled) {
+          renderedWindowRef.current.clear();
+          pixelRedPagesRef.current.clear();
           setPagesMeta(metas);
           setActivePage(1);
           setDocReadyTick((t) => t + 1);
@@ -188,23 +177,69 @@ export function PdfCanvasPane({
     };
   }, [pdfBytes, counterpartBytes]);
 
-  // Paint PDF pages onto DPR-scaled canvases + compute real Naive Pixel Diff overlays when viewMode === "pixel".
+  // Reset rendered canvas cache when zoom, mode, or document changes.
+  useEffect(() => {
+    renderedWindowRef.current.clear();
+    pixelRedPagesRef.current.clear();
+  }, [zoom, viewMode, docReadyTick]);
+
+  // Virtualised canvas painting (I2): renders ONLY visible pages +/- 2 buffer at DPR and releases
+  // off-screen canvas backing stores so 15p–200p contracts stay fast and low-memory.
   useEffect(() => {
     const doc = pdfDocRef.current;
     if (!doc || pagesMeta.length === 0) return;
 
     let cancelled = false;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const minPage = Math.max(1, activePage - 2);
+    const maxPage = Math.min(pagesMeta.length, activePage + 2);
 
-    async function renderAll() {
-      let redPages = 0;
+    // Release off-screen canvas bitmaps outside the active window.
+    for (const meta of pagesMeta) {
+      if (meta.pageNum < minPage || meta.pageNum > maxPage) {
+        if (renderedWindowRef.current.has(meta.pageNum)) {
+          const c = canvasRefs.current.get(meta.pageNum);
+          if (c) {
+            c.width = 0;
+            c.height = 0;
+          }
+          const o = pixelOverlayRefs.current.get(meta.pageNum);
+          if (o) {
+            o.width = 0;
+            o.height = 0;
+          }
+          renderedWindowRef.current.delete(meta.pageNum);
+        }
+      }
+    }
+
+    async function renderWindow() {
       const otherDoc = otherDocRef.current;
 
       for (const meta of pagesMeta) {
         if (cancelled) return;
+        if (meta.pageNum < minPage || meta.pageNum > maxPage) continue;
+        if (renderedWindowRef.current.has(meta.pageNum)) continue;
+
         const canvas = canvasRefs.current.get(meta.pageNum);
         if (!canvas) continue;
+
+        // Cancel and await any in-flight PDF.js render task on this canvas before starting a new one
+        // (prevents "Cannot use the same canvas during multiple render() operations" on rapid zoom/layout toggles).
+        const prevTask = renderTasksRef.current.get(meta.pageNum);
+        if (prevTask) {
+          prevTask.cancel();
+          try {
+            await prevTask.promise;
+          } catch {
+            // RenderingCancelledException is expected when superseding an older zoom/layout render.
+          }
+          renderTasksRef.current.delete(meta.pageNum);
+        }
+        if (cancelled) return;
+
         const page = await doc!.getPage(meta.pageNum);
+        if (cancelled) return;
         const cssViewport = page.getViewport({ scale: zoom });
         const renderViewport = page.getViewport({ scale: zoom * dpr });
 
@@ -218,7 +253,22 @@ export function PdfCanvasPane({
 
         ctx.fillStyle = "#ffffff";
         ctx.fillRect(0, 0, canvas.width, canvas.height);
-        await page.render({ canvasContext: ctx, viewport: renderViewport }).promise;
+        const task = page.render({ canvasContext: ctx, viewport: renderViewport });
+        renderTasksRef.current.set(meta.pageNum, task);
+        try {
+          await task.promise;
+        } catch (err) {
+          if (err && typeof err === "object" && (err as { name?: string }).name === "RenderingCancelledException") {
+            return;
+          }
+          throw err;
+        } finally {
+          if (renderTasksRef.current.get(meta.pageNum) === task) {
+            renderTasksRef.current.delete(meta.pageNum);
+          }
+        }
+        if (cancelled) return;
+        renderedWindowRef.current.add(meta.pageNum);
 
         // Real Naive Pixel Diff mode (proves how pixel XOR breaks on reflowed pages).
         const overlay = pixelOverlayRefs.current.get(meta.pageNum);
@@ -234,7 +284,7 @@ export function PdfCanvasPane({
               if (meta.pageNum > otherDoc.numPages) {
                 oCtx.fillStyle = "rgba(220, 38, 38, 0.34)";
                 oCtx.fillRect(0, 0, overlay.width, overlay.height);
-                redPages++;
+                pixelRedPagesRef.current.add(meta.pageNum);
               } else {
                 const otherPage = await otherDoc.getPage(meta.pageNum);
                 const off = document.createElement("canvas");
@@ -268,7 +318,7 @@ export function PdfCanvasPane({
                     }
                   }
                   oCtx.putImageData(out, 0, 0);
-                  if (diffPixels > 120) redPages++;
+                  if (diffPixels > 120) pixelRedPagesRef.current.add(meta.pageNum);
                 }
               }
             }
@@ -276,16 +326,22 @@ export function PdfCanvasPane({
         }
       }
 
-      if (!cancelled && viewMode === "pixel" && onPixelStats) {
-        onPixelStats(redPages, pagesMeta.length);
+      if (!cancelled) {
+        if (viewMode === "pixel" && onPixelStats) {
+          onPixelStats(pixelRedPagesRef.current.size, pagesMeta.length);
+        }
+        onLayoutReady?.();
       }
     }
 
-    renderAll();
+    renderWindow();
     return () => {
       cancelled = true;
+      for (const task of renderTasksRef.current.values()) {
+        task.cancel();
+      }
     };
-  }, [pagesMeta, zoom, viewMode, docReadyTick, onPixelStats]);
+  }, [pagesMeta, activePage, zoom, viewMode, docReadyTick, onPixelStats, onLayoutReady]);
 
   // Smooth jump-sync when a finding is clicked (aligns shifted pages directly beside each other!).
   useEffect(() => {
@@ -306,6 +362,7 @@ export function PdfCanvasPane({
   const handleScroll = () => {
     const container = scrollContainerRef.current;
     if (!container) return;
+    onPaneScroll?.(side, container.scrollTop);
     const cRect = container.getBoundingClientRect();
     const probeY = cRect.top + container.clientHeight * 0.35;
     for (const meta of pagesMeta) {
@@ -319,7 +376,8 @@ export function PdfCanvasPane({
     }
   };
 
-  const findings = report?.status === "OK" ? report.findings : [];
+  const findings =
+    report && (report.status === "OK" || report.status === "PARTIAL") ? report.findings : [];
 
   return (
     <div className="sd-pane">
@@ -336,7 +394,7 @@ export function PdfCanvasPane({
           minHeight: "38px",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0, flexWrap: "wrap" }}>
           <span className="sd-badge sd-badge-neutral">{label}</span>
           <span
             className="sd-mono"
@@ -351,6 +409,25 @@ export function PdfCanvasPane({
           >
             {fileName}
           </span>
+          {unifiedMode && viewMode === "reflow" && (
+            <span
+              className="sd-mono"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "8px",
+                fontSize: "10.5px",
+                color: "var(--sd-quiet)",
+                marginLeft: "4px",
+              }}
+            >
+              <span style={{ color: "var(--sd-add)", fontWeight: 600 }}>● Added</span>
+              <span style={{ color: "var(--sd-edit)", fontWeight: 600 }}>● Edited</span>
+              <span style={{ color: "var(--sd-high)", fontWeight: 600 }}>● HIGH</span>
+              <span style={{ color: "var(--sd-del)", fontWeight: 600 }}>● Removed</span>
+              <span style={{ color: "var(--sd-move)", fontWeight: 600 }}>● Moved</span>
+            </span>
+          )}
         </div>
         <span className="sd-mono" style={{ fontSize: "11.5px", color: "var(--sd-quiet)", flexShrink: 0 }}>
           {pagesMeta.length > 0 ? `Page ${activePage} / ${pagesMeta.length}` : "—"}
@@ -391,8 +468,16 @@ export function PdfCanvasPane({
               const list = side === "A" ? f.boxesA : f.boxesB;
               return list
                 .filter((b) => b.page === meta.pageNum)
-                .map((b, bi) => ({ finding: f, box: b, key: `${f.id}-${bi}` }));
+                .map((b, bi) => ({ finding: f, box: b, isFirstOnPage: bi === 0, key: `${f.id}-${bi}` }));
             });
+
+            const pageSeams = findings
+              .map((f) => {
+                const anchor = side === "A" ? f.anchorA : f.anchorB;
+                if (!anchor || anchor.page !== meta.pageNum) return null;
+                return { finding: f, anchor };
+              })
+              .filter((x): x is { finding: RedlineFinding; anchor: NonNullable<RedlineFinding["anchorA"]> } => x !== null);
 
             return (
               <div
@@ -403,7 +488,17 @@ export function PdfCanvasPane({
                 }}
                 style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "6px" }}
               >
-                <div className="sd-page-card">
+                <div
+                  className="sd-page-card"
+                  style={{
+                    width: `${Math.round(meta.pdfWidth * zoom)}px`,
+                    height: `${Math.round(meta.pdfHeight * zoom)}px`,
+                  }}
+                  ref={(node) => {
+                    if (node) pageCardRefs.current.set(meta.pageNum, node);
+                    else pageCardRefs.current.delete(meta.pageNum);
+                  }}
+                >
                   <canvas
                     ref={(node) => {
                       if (node) canvasRefs.current.set(meta.pageNum, node);
@@ -426,62 +521,21 @@ export function PdfCanvasPane({
                     }}
                   />
 
-                  {/* Reflow-aware crisp SVG bounding polygons */}
-                  {viewMode === "reflow" && pageBoxes.length > 0 && (
-                    <svg
-                      viewBox={`0 0 ${meta.pdfWidth} ${meta.pdfHeight}`}
-                      style={{
-                        position: "absolute",
-                        inset: 0,
-                        width: "100%",
-                        height: "100%",
-                        overflow: "visible",
-                      }}
-                    >
-                      {pageBoxes.map(({ finding, box, key }) => {
-                        const isSelected = selectedFindingId === finding.id;
-                        const isHovered = hoveredFindingId === finding.id;
-                        const style = findingStrokeFill(finding, side, isSelected, isHovered);
-                        const [x0, y0, x1, y1] = box.rect;
-                        const w = Math.max(4, x1 - x0);
-                        const h = Math.max(8, y1 - y0);
-                        return (
-                          <g
-                            key={key}
-                            style={{ cursor: "pointer" }}
-                            onClick={() => onSelectFinding(finding.id)}
-                            onMouseEnter={() => onHoverFinding(finding.id)}
-                            onMouseLeave={() => onHoverFinding(null)}
-                          >
-                            <rect
-                              x={x0}
-                              y={y0}
-                              width={w}
-                              height={h}
-                              rx={2}
-                              fill={style.fill}
-                              stroke={style.stroke}
-                              strokeWidth={style.strokeWidth}
-                            />
-                            {isSelected && (
-                              <g transform={`translate(${Math.max(2, x0)}, ${Math.max(12, y0 - 3)})`}>
-                                <rect x={-1} y={-11} width={34} height={12} rx={2} fill="#0f0f0f" />
-                                <text
-                                  x={3}
-                                  y={-2.5}
-                                  fill="#f7f6f2"
-                                  fontSize={7.5}
-                                  fontFamily="IBM Plex Mono, monospace"
-                                  fontWeight={600}
-                                >
-                                  {finding.id}
-                                </text>
-                              </g>
-                            )}
-                          </g>
-                        );
-                      })}
-                    </svg>
+                  {/* Reflow-aware SVG highlights, seam markers & Unified Single-PDF overlay */}
+                  {viewMode === "reflow" && (
+                    <RedlineOverlayLayer
+                      side={side}
+                      pdfWidth={meta.pdfWidth}
+                      pdfHeight={meta.pdfHeight}
+                      zoom={zoom}
+                      unifiedMode={unifiedMode}
+                      pageBoxes={pageBoxes}
+                      pageSeams={pageSeams}
+                      selectedFindingId={selectedFindingId}
+                      hoveredFindingId={hoveredFindingId}
+                      onSelectFinding={onSelectFinding}
+                      onHoverFinding={onHoverFinding}
+                    />
                   )}
                 </div>
                 <span className="sd-mono" style={{ fontSize: "11px", color: "var(--sd-quiet)" }}>

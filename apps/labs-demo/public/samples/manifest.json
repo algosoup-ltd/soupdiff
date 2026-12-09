@@ -31,8 +31,8 @@
       "$48.2M → $44.9M & 14.5% → 11.8% margin",
       "must disclose → may elect to disclose"
     ],
-    "bytesA": 6921,
-    "bytesB": 7183
+    "bytesA": 6923,
+    "bytesB": 7184
   },
   {
     "id": "rate-card",
@@ -48,8 +48,8 @@
       "99.95% → 99.90% SLA & date change",
       "Removed deprecated add-on row"
     ],
-    "bytesA": 6172,
-    "bytesB": 6394
+    "bytesA": 6173,
+    "bytesB": 6395
   },
   {
     "id": "tech-spec",
@@ -82,23 +82,151 @@
       "4 years → 3 years & 12 → 6 month cliff",
       "shall be repayable → shall not be repayable"
     ],
-    "bytesA": 2241,
-    "bytesB": 2243
+    "bytesA": 2242,
+    "bytesB": 2244
+  },
+  {
+    "id": "split-schedule",
+    "title": "36-Row Multi-Page Pricing Schedule",
+    "shortLabel": "Split Table (2p)",
+    "genre": "Split Multi-Page Table (T2)",
+    "subtitle": "36-row bordered schedule splitting across Page 1 → Page 2 with repeated headers: 1 row inserted on Page 1 pushes rows across the page break plus a quiet Page 2 rate bump (£56.25 → £62.50).",
+    "fileNameA": "split-schedule-v1.pdf",
+    "fileNameB": "split-schedule-v2.pdf",
+    "highlights": [
+      "Stitches split Page 1 + Page 2 table seamlessly",
+      "Suppresses repeated continuation header",
+      "Isolates exactly 1 inserted row + 1 Page 2 cell edit"
+    ],
+    "bytesA": 7069,
+    "bytesB": 7245
+  },
+  {
+    "id": "borderless-gaap",
+    "title": "GAAP Consolidated Financial Statements",
+    "shortLabel": "Borderless GAAP (2p)",
+    "genre": "Borderless Whitespace Tables",
+    "subtitle": "Zero-border Income Statement & Balance Sheet aligned purely by whitespace columns: inserts Net R&D Spend, cuts Adjusted EBITDA £19.6M → £16.1M, hikes Net Debt £24.0M → £31.5M, and softens covenant wording.",
+    "fileNameA": "borderless-gaap-v1.pdf",
+    "fileNameB": "borderless-gaap-v2.pdf",
+    "highlights": [
+      "Zero vertical lines — pure whitespace column alignment",
+      "Net R&D Spend row inserted without cascading noise",
+      "£19.6M → £16.1M EBITDA & £24.0M → £31.5M Net Debt"
+    ],
+    "bytesA": 3453,
+    "bytesB": 3540
+  },
+  {
+    "id": "renumber-msa",
+    "title": "Mid-Contract Renumbering Cascade",
+    "shortLabel": "Renumber Cascade (2p)",
+    "genre": "Renumbering Stress Test (R4)",
+    "subtitle": "Inserting Clause 2.2 shifts 9 downstream clauses (2.2–2.10 → 2.3–2.11) while hiding two sneaky HIGH edits inside renumbered clauses (48 → 72 hours & £500,000 → £250,000).",
+    "fileNameA": "renumber-msa-v1.pdf",
+    "fileNameB": "renumber-msa-v2.pdf",
+    "highlights": [
+      "9 renumbered clauses collapsed into 1 LOW group",
+      "Zero false-positive numeric noise from 2.2 → 2.3",
+      "Still catches 48 → 72 hours & £500k → £250k HIGH"
+    ],
+    "bytesA": 3085,
+    "bytesB": 3233
+  },
+  {
+    "id": "signed-deed",
+    "title": "Executed Share Purchase Deed (Signatures & Chart)",
+    "shortLabel": "Signed Deed · SSIM (2p→3p)",
+    "genre": "Visual Signatures, Seal & Chart (V1)",
+    "subtitle": "Page-1 recital shifts the execution page from Page 2 → Page 3; Corporate Seal stays unchanged (quiet), while a swapped Director Signature and an altered Ownership Chart bar fire local SSIM findings.",
+    "fileNameA": "signed-deed-v1.pdf",
+    "fileNameB": "signed-deed-v2.pdf",
+    "highlights": [
+      "Unchanged Corporate Seal stays silent (SSIM 1.00)",
+      "Swapped wet-ink Director Signature flagged HIGH",
+      "Altered Ownership Bar Chart flagged despite identical text"
+    ],
+    "bytesA": 4482,
+    "bytesB": 5515
+  },
+  {
+    "id": "mega-credit",
+    "title": "Syndicated Revolving Credit Agreement",
+    "shortLabel": "15p→16p Credit Facility",
+    "genre": "Multi-Page Reflow Stress Test (I2)",
+    "subtitle": "15-page credit facility pushed to 16 pages by a Page-2 covenant insertion: suppresses 62 repeating headers/footers and isolates 3 surgical HIGH edits buried on Pages 6, 11, and 15.",
+    "fileNameA": "mega-credit-v1.pdf",
+    "fileNameB": "mega-credit-v2.pdf",
+    "highlights": [
+      "62 repeating headers/footers suppressed cleanly",
+      "15/16 pages red in Naive Pixel Diff vs 5 exact edits",
+      "Virtualised rendering + shifted-page jump-sync"
+    ],
+    "bytesA": 25231,
+    "bytesB": 26719
   },
   {
     "id": "scanned-exhibit",
-    "title": "Scanned Compliance Certificate (Guard)",
-    "shortLabel": "Scanned Exhibit (V2 Guard)",
+    "title": "Scanned Amendment Exhibit (V2 Guard + Local OCR)",
+    "shortLabel": "Scanned Exhibit (V2 Guard + OCR)",
     "genre": "Image-Only Scanned PDF",
-    "subtitle": "Photocopied image-only PDF with zero embedded text layer — demonstrates soupdiff's honest V2 readability guard refusing to report a false '0 changes'.",
+    "subtitle": "Rasterised image-only contract with zero embedded text layer — trips the honest V2 guard immediately, then offers 1-click local browser WASM OCR (0 bytes uploaded) to surface GBP 50,000 → GBP 75,000, shall notify → shall not notify, and 14 → 30 days.",
     "fileNameA": "scanned-exhibit-v1.pdf",
     "fileNameB": "scanned-exhibit-v2.pdf",
     "highlights": [
       "Zero text layer detected on Pages 1–2",
-      "Explicit SCANNED_LOW_TEXT_LAYER status",
-      "Never lies '0 changes'"
+      "Explicit SCANNED_LOW_TEXT_LAYER guard",
+      "1-click local Tesseract WASM OCR fallback"
     ],
-    "bytesA": 1455,
-    "bytesB": 1455
+    "bytesA": 154856,
+    "bytesB": 154993
+  },
+  {
+    "id": "board-deck",
+    "title": "Q4 Series B Board Deck (.pptx)",
+    "shortLabel": "Board Deck (.pptx)",
+    "genre": "PowerPoint OOXML",
+    "subtitle": "Native zero-upload .pptx diff catching ARR $14.2M → $16.8M, native table cell edits + APAC row, embedded Chart XML series edits, speaker-notes modal flip, and a new 2027 Hiring slide.",
+    "fileNameA": "board-deck-v1.pptx",
+    "fileNameB": "board-deck-v2.pptx",
+    "highlights": [
+      "Native OOXML slide shapes, tables & embedded chart series",
+      "Speaker notes modal flip flagged HIGH",
+      "Inserted 2027 Hiring Plan slide isolated cleanly"
+    ],
+    "bytesA": 6818,
+    "bytesB": 7506
+  },
+  {
+    "id": "lecture-buildup",
+    "title": "Incremental Build-Up Slides (.pptx + Dedup)",
+    "shortLabel": "PPTX Build-Up Dedup",
+    "genre": "PowerPoint Build-Up Chains",
+    "subtitle": "Lecture/pitch deck with multi-step incremental bullet build-ups: detects duplicate prefix frames (5 slides → 2 unique final frames) and offers 1-click local deduplicated .pptx export.",
+    "fileNameA": "lecture-buildup-v1.pptx",
+    "fileNameB": "lecture-buildup-v2.pptx",
+    "highlights": [
+      "Detects 3-step and 2-step incremental build-up chains",
+      "1-click local Deduplicated .pptx export (0 bytes uploaded)",
+      "Surfaces real edits (50ms heartbeat + Read Lease) cleanly"
+    ],
+    "bytesA": 4848,
+    "bytesB": 5552
+  },
+  {
+    "id": "docx-execution",
+    "title": "Word Draft (.docx) ↔ Signed PDF Execution Check",
+    "shortLabel": "DOCX ↔ PDF Check",
+    "genre": "Cross-Format Word ↔ PDF",
+    "subtitle": "Compare a Word .docx redline draft directly against a LibreOffice-exported signature PDF with zero server conversion — catches 30 → 60 days, £500k → £250k cap, £85k → £110k fee, and shall → shall not indemnify.",
+    "fileNameA": "msa-execution-v1.docx",
+    "fileNameB": "msa-execution-v2.pdf",
+    "highlights": [
+      "Zero-LibreOffice cross-format .docx ↔ .pdf comparison",
+      "Catches silent pre-signature indemnity negation (HIGH)",
+      "Matches Word tables directly against PDF schedule tables"
+    ],
+    "bytesA": 1432,
+    "bytesB": 22819
   }
 ]

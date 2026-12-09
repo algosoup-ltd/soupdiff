@@ -1,8 +1,31 @@
 {
   "name": "@algosoup/soupdiff",
-  "version": "0.1.0",
-  "description": "Zero-upload, reflow-aware PDF & contract redline engine",
+  "version": "1.0.0",
+  "description": "Zero-upload, reflow-aware document redline engine for PDF, PowerPoint (.pptx), Word (.docx), and cross-format .docx <-> .pdf",
   "license": "Apache-2.0",
+  "homepage": "https://github.com/algosoup-ltd/soupdiff#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/algosoup-ltd/soupdiff.git",
+    "directory": "packages/core"
+  },
+  "bugs": "https://github.com/algosoup-ltd/soupdiff/issues",
+  "keywords": [
+    "pdf",
+    "diff",
+    "redline",
+    "contract",
+    "reflow",
+    "table-diff",
+    "ssim",
+    "mcp"
+  ],
+  "files": [
+    "dist",
+    "schema",
+    "README.md",
+    "LICENSE"
+  ],
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -27,10 +50,13 @@
     "generate:samples": "tsx test/fixtures/generateDemoSamples.ts"
   },
   "dependencies": {
+    "@pdf-lib/fontkit": "^1.1.1",
+    "fast-xml-parser": "^5.12.1",
+    "fflate": "^0.8.4",
+    "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^4.10.38"
   },
   "devDependencies": {
-    "pdf-lib": "^1.17.1",
     "vitest": "^3.1.3"
   }
 }

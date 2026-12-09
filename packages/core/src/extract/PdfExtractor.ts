@@ -1,5 +1,16 @@
 import type { DocumentGeometry, ReadabilityCode } from "../types/index.js";
 
+export interface PdfExtractOptions {
+  /** Optional password for encrypted PDFs (never logged). */
+  password?: string;
+  /** Cooperative cancellation signal. */
+  signal?: AbortSignal;
+  /** Maximum pages allowed before failing with BUDGET_EXCEEDED. */
+  maxPages?: number;
+  /** Per-page completion callback for real progress reporting. */
+  onPageProgress?: (completed: number, total: number) => void;
+}
+
 export class PdfExtractionError extends Error {
   readonly code: ReadabilityCode;
 
@@ -16,5 +27,5 @@ export class PdfExtractionError extends Error {
  */
 export interface PdfExtractor {
   readonly name: "pdfjs" | "pdfium";
-  extract(bytes: Uint8Array): Promise<DocumentGeometry>;
+  extract(bytes: Uint8Array, options?: PdfExtractOptions): Promise<DocumentGeometry>;
 }

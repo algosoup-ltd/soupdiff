@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
-import { ArrowUpRight, ShieldAlert } from "lucide-react";
+import { ArrowUpRight, ChevronLeft, ChevronRight, ShieldAlert } from "lucide-react";
 import { SoupDiffWorkbench } from "@algosoup/soupdiff-viewer";
-import { LabsChrome } from "./LabsChrome.js";
+import { LabsChrome, type LabsTab } from "./LabsChrome.js";
 import { ConnectivityDrawer } from "./ConnectivityDrawer.js";
+import { PptxDedupTab } from "./PptxDedupTab.js";
 
 interface SampleManifestEntry {
   id: string;
@@ -15,8 +16,20 @@ interface SampleManifestEntry {
   highlights: string[];
 }
 
+const QUICK_PICKS = [
+  "msa-contract",
+  "board-deck",
+  "lecture-buildup",
+  "docx-execution",
+  "sec-filing",
+  "split-schedule",
+  "borderless-gaap",
+  "signed-deed",
+];
+
 export function App() {
   const [theme, setTheme] = useState<"paper" | "ink">("paper");
+  const [activeTab, setActiveTab] = useState<LabsTab>("compare");
   const [connectOpen, setConnectOpen] = useState(false);
 
   const [samples, setSamples] = useState<SampleManifestEntry[]>([]);
@@ -28,7 +41,6 @@ export function App() {
   const [fileNameA, setFileNameA] = useState<string>("msa-contract-v1.pdf");
   const [fileNameB, setFileNameB] = useState<string>("msa-contract-v2.pdf");
 
-  // Load sample catalog from local static assets.
   useEffect(() => {
     fetch("/samples/manifest.json")
       .then((r) => r.json())
@@ -54,7 +66,6 @@ export function App() {
     setPdfB(new Uint8Array(bufB));
   }, []);
 
-  // Auto-load the first sample (Legal MSA reflow) for instant 5-second demo impact.
   useEffect(() => {
     if (samples.length === 0 || pdfA !== null) return;
     const initial = samples.find((s) => s.id === "msa-contract") ?? samples[0]!;
@@ -74,7 +85,17 @@ export function App() {
     }
   }, []);
 
-  const digitalSamples = samples.filter((s) => s.id !== "scanned-exhibit");
+  const activeIdx = samples.findIndex((s) => s.id === activeSampleId);
+  const stepSample = (delta: number) => {
+    if (samples.length === 0) return;
+    const nextIdx = activeIdx === -1 ? 0 : (activeIdx + delta + samples.length) % samples.length;
+    const target = samples[nextIdx];
+    if (target) loadSamplePair(target);
+  };
+
+  const quickEntries = QUICK_PICKS.map((id) => samples.find((s) => s.id === id)).filter(
+    (x): x is SampleManifestEntry => x !== undefined,
+  );
   const guardSample = samples.find((s) => s.id === "scanned-exhibit");
   const activeSample = samples.find((s) => s.id === activeSampleId);
 
@@ -92,67 +113,122 @@ export function App() {
     >
       <LabsChrome
         theme={theme}
+        activeTab={activeTab}
+        onChangeTab={setActiveTab}
         onToggleTheme={() => setTheme((t) => (t === "paper" ? "ink" : "paper"))}
         onOpenConnect={() => setConnectOpen(true)}
       />
 
-      {/* 5-Archetype Live Sample Selector Strip */}
+      {activeTab === "dedup" && <PptxDedupTab />}
+
+      {/* Astra #7: Keep SoupDiffWorkbench mounted across tab switches so review decisions & scroll state persist */}
+      <div
+        style={{
+          display: activeTab === "compare" ? "flex" : "none",
+          flexDirection: "column",
+          flex: 1,
+          minHeight: 0,
+        }}
+      >
+        {/* Compact Multi-Format Archetype Switcher Strip */}
       <div
         style={{
           display: "flex",
           flexDirection: "column",
-          gap: "8px",
-          padding: "10px 18px",
+          gap: "7px",
+          padding: "9px 18px",
           borderBottom: "1px solid var(--sd-hairline)",
           background: "var(--sd-paper-mute)",
         }}
       >
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px" }}>
-          <span
-            className="sd-mono"
-            style={{
-              fontSize: "11px",
-              fontWeight: 600,
-              textTransform: "uppercase",
-              letterSpacing: "0.06em",
-              color: "var(--sd-quiet)",
-              marginRight: "4px",
-            }}
-          >
-            5 PDF Archetypes:
-          </span>
-          {digitalSamples.map((entry, idx) => (
+          {/* Prev / Dropdown (all 11 pairs) / Next */}
+          <div style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
             <button
-              key={entry.id}
               type="button"
-              onClick={() => loadSamplePair(entry)}
-              className={`sd-btn ${activeSampleId === entry.id ? "sd-btn-active" : ""}`}
-              style={{ fontSize: "12px", padding: "4px 11px" }}
+              className="sd-btn"
+              style={{ padding: "4px 6px" }}
+              onClick={() => stepSample(-1)}
+              aria-label="Previous PDF archetype"
+              title="Previous PDF archetype"
             >
-              <span className="sd-mono" style={{ opacity: 0.65 }}>
-                0{idx + 1}
-              </span>
-              {entry.shortLabel}
+              <ChevronLeft size={13} />
             </button>
-          ))}
+
+            <select
+              aria-label="Select PDF archetype"
+              value={activeSample ? activeSample.id : ""}
+              onChange={(e) => {
+                const match = samples.find((s) => s.id === e.target.value);
+                if (match) loadSamplePair(match);
+              }}
+              className="sd-mono"
+              style={{
+                fontSize: "12px",
+                fontWeight: 600,
+                padding: "4px 10px",
+                borderRadius: "9999px",
+                border: "1px solid var(--sd-ink)",
+                background: "var(--sd-ink)",
+                color: "var(--sd-paper)",
+                cursor: "pointer",
+                outline: "none",
+              }}
+            >
+              {activeSampleId === "custom" && <option value="">Custom local PDFs</option>}
+              {samples.map((s, idx) => (
+                <option key={s.id} value={s.id}>
+                  {String(idx + 1).padStart(2, "0")} / {samples.length} · {s.shortLabel}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              className="sd-btn"
+              style={{ padding: "4px 6px" }}
+              onClick={() => stepSample(1)}
+              aria-label="Next PDF archetype"
+              title="Next PDF archetype"
+            >
+              <ChevronRight size={13} />
+            </button>
+          </div>
+
+          <span style={{ width: "1px", height: "18px", background: "var(--sd-hairline-strong)", margin: "0 2px" }} />
+
+          {/* Quick torture chips */}
+          {quickEntries.map((entry) => {
+            const num = samples.findIndex((s) => s.id === entry.id) + 1;
+            return (
+              <button
+                key={entry.id}
+                type="button"
+                onClick={() => loadSamplePair(entry)}
+                className={`sd-btn ${activeSampleId === entry.id ? "sd-btn-active" : ""}`}
+                style={{ fontSize: "11.5px", padding: "3px 9px" }}
+              >
+                <span className="sd-mono" style={{ opacity: 0.65 }}>
+                  {String(num).padStart(2, "0")}
+                </span>
+                {entry.shortLabel}
+              </button>
+            );
+          })}
 
           {guardSample && (
-            <>
-              <span style={{ width: "1px", height: "18px", background: "var(--sd-hairline-strong)", margin: "0 4px" }} />
-              <button
-                type="button"
-                onClick={() => loadSamplePair(guardSample)}
-                className={`sd-btn ${activeSampleId === guardSample.id ? "sd-btn-active" : ""}`}
-                style={{ fontSize: "12px", padding: "4px 11px" }}
-              >
-                <ShieldAlert size={13} />
-                {guardSample.shortLabel}
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={() => loadSamplePair(guardSample)}
+              className={`sd-btn ${activeSampleId === guardSample.id ? "sd-btn-active" : ""}`}
+              style={{ fontSize: "11.5px", padding: "3px 9px" }}
+            >
+              <ShieldAlert size={12} />
+              V2 Scan Guard
+            </button>
           )}
         </div>
 
-        {/* Crisp 1-line story explaining what changed in the active PDF pair */}
         <div
           style={{
             display: "flex",
@@ -173,13 +249,13 @@ export function App() {
         </div>
       </div>
 
-      {/* Main Embeddable Workbench (identical component labs.algosoup.ai/soupdiff mounts) */}
       <SoupDiffWorkbench
         pdfA={pdfA}
         pdfB={pdfB}
         fileNameA={fileNameA}
         fileNameB={fileNameB}
         theme={theme}
+        ocrAssetBaseUrl="/ocr"
         onReplaceFile={handleReplaceFile}
         sidebarFooterSlot={
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
@@ -199,6 +275,7 @@ export function App() {
           </div>
         }
       />
+      </div>
 
       <ConnectivityDrawer open={connectOpen} onClose={() => setConnectOpen(false)} />
     </div>
