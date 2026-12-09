@@ -22,3 +22,5 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm exec tsx benchmarks/demo/runBench.ts
+      - run: pnpm exec tsx benchmarks/bench-v1/runBenchV1.ts
+      - run: node scripts/smokePackTest.mjs

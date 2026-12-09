@@ -1,8 +1,8 @@
 # soupdiff
 
-**Zero-upload, reflow-aware PDF & contract redline engine** built by [Algosoup](https://www.algosoup.ai) under **Apache-2.0**.
+**Zero-upload, reflow-aware document redline engine for PDF, PowerPoint (`.pptx`), Word (`.docx`), and cross-format `.docx ↔ .pdf`** built by [Algosoup](https://www.algosoup.ai) under **Apache-2.0**.
 
-Pixel-based PDF differs (`diff-pdf`) paint all downstream pages solid red when two lines inserted on Page 1 shift text downward. Flat text extractors (`pdftotext` + `git diff`) scramble multi-column filings, drown reviewers in repeating `Page X of Y` footers, and break tables across page breaks. `soupdiff` reconstructs continuous logical reading order, 2D tables, moved clauses, and embedded graphics while preserving exact character-to-PDF coordinates — running **100% locally in Browser, Node.js, CLI, and MCP (`0 bytes uploaded`)**, with an optional **1-click local browser WASM OCR fallback** for scanned image-only PDFs.
+Pixel-based PDF differs (`diff-pdf`) paint all downstream pages solid red when two lines inserted on Page 1 shift text downward. Flat text extractors (`pdftotext` + `git diff`) scramble multi-column filings, drown reviewers in repeating `Page X of Y` footers, and break tables across page breaks. `soupdiff` reconstructs continuous logical reading order, 2D bordered/borderless/split tables, moved clauses, embedded graphics, native `.pptx` slide decks (including chart data, speaker notes, and incremental build-up slide deduplication), and native `.docx` Track Changes — running **100% locally in Browser, Node.js, CLI, and MCP (`0 bytes uploaded`)**, with selective per-page local WASM OCR for scanned PDFs.
 
 <p align="center">
   <img src="assets/soupdiff-2up-bezier.png" alt="soupdiff 2-Up side-by-side redline with Bezier diff connectors across a 15p->16p credit facility" width="100%" />
@@ -19,12 +19,14 @@ Pixel-based PDF differs (`diff-pdf`) paint all downstream pages solid red when t
 
 ---
 
-## Verification & Benchmarks (v1.0 In Progress)
+## Verification & `soupdiff-bench` v1.0
 
-`soupdiff` ships deterministic regression suites covering reflow, multi-column layouts, bordered/borderless/split tables, clause renumbering cascades, embedded visual SSIM, CLI/MCP parity, and Redline PDF round-trips (`just verify`).
+Every claim in this repository is mechanically generated and gated in CI:
+- **Unit, Integration & Audit Regressions (`just verify`):** `54` Vitest tests (`50` core + `4` CLI/MCP) covering reflow, multi-column, bordered/borderless/split tables, header currency flips, minority scanned annexes, empty OCR fail-closed guards, deterministic `f_<12hex>` SHA-256 finding IDs, `O(N log N)` Fenwick move alignment, Unicode printable Redline PDF export, `.pptx` diff + incremental slide deduplication, `.docx` Track Changes, cross-format `.docx ↔ .pdf`, batch/policy CLI, paginated path-confined MCP, and strict occurrence scorer self-tests.
+- **Strict Occurrence-Level Benchmark (`just bench-v1` → [`benchmarks/BENCHMARK.md`](benchmarks/BENCHMARK.md)):** Evaluates LibreOffice-typeset `.docx → PDF` contracts, native `.docx`, cross-format `.docx ↔ .pdf`, `.pptx` decks, safety/false-clean torture cases, and unmodified public PDFs (`IETF RFC 9114`, `Bitcoin Whitepaper`, `IRS W-9`, `arXiv:1706.03762 v1 → v2`) with strict 1-to-1 directional + page-localised scoring (`0.0%` False-Clean Rate, `100%` abstention accuracy, 1 cold + 5 warm trials).
+- **Out-of-Monorepo Packaging & Zero-Egress Browser E2E (`just smoke-pack`, `just e2e-browser`):** Installs packed `pnpm pack` tarballs outside the workspace and runs headless Chromium against the built demo asserting **`0` external network requests** across initial load, PDF diff, and real client-side `tesseract.js` WASM OCR (`1,870 ms`), `0` console/page errors, and `0px` overflow at `1440×900` and `2560×1440`.
 
-> [!NOTE]
-> The earlier `v0.1.0` comparative leaderboard against other open-source engines was withdrawn after an independent adversarial verification audit identified scorer leniency (missing direction/page/box assertions) and synthetic redaction stream artifacts in the `public_wild` suite. It is being replaced in `v1.0` by **`soupdiff-bench`** — a held-out, independently verifiable benchmark over real versioned public documents (IETF Internet-Drafts, arXiv `v1 → v2`, RedlineBench baked contracts, statutory bills, and `.pptx` decks) with strict 1-to-1 directional + spatial scoring. See [`benchmarks/WHITEPAPER.md`](benchmarks/WHITEPAPER.md) for the archived `v0.1` dev-corpus record.
+*(Historical `v0.1` dev-corpus notes are archived in [`benchmarks/WHITEPAPER.md`](benchmarks/WHITEPAPER.md) and are not claimed as unseen comparative rankings.)*
 
 ---
 
@@ -65,15 +67,18 @@ just bench-whitepaper  # generates & scores 24-archetype, 321-edit, 4-producer w
 just dev               # launches local preview at http://127.0.0.1:4173
 ```
 
-### CLI & Standalone Redline PDF Export
+### CLI, Batch Folders, PPTX Deduplication & Redline PDF Export
 
 ```bash
-node packages/cli/dist/bin.js v1.pdf v2.pdf
-node packages/cli/dist/bin.js v1.pdf v2.pdf --json --fail-on-high
-node packages/cli/dist/bin.js v1.pdf v2.pdf --out redline.pdf          # annotated PDF + cover sheet + /Annot comments
+soupdiff v1.pdf v2.pdf                                              # PDF <-> PDF
+soupdiff negotiated.docx executed.pdf                               # Cross-format DOCX <-> PDF (zero LibreOffice)
+soupdiff deck-v1.pptx deck-v2.pptx                                  # PowerPoint slides, tables, charts & notes
+soupdiff dedup lecture-slides.pptx --out lecture-clean.pptx         # Strip incremental build-up duplicate slides
+soupdiff dirA/ dirB/ --policy soupdiff.policy.json --csv out.csv    # Batch folder diff + policy rules + CSV
+soupdiff v1.pdf v2.pdf --out redline.pdf --fail-on-high             # Printable Unicode Redline PDF + Deletion Appendix
 ```
 
-Exit codes: `0` = no substantive diffs (or none `HIGH` with `--fail-on-high`), `1` = diffs found, `2` = unreadable/encrypted/scanned input.
+Exit codes: `0` = clean / below `--fail-on-high`, `1` = diffs or policy violations, `2` = `UNREADABLE` / `PARTIAL` coverage / budget exceeded, `64` = invalid CLI usage or unknown flag.
 
 ### MCP Server (`compare_pdfs`)
 

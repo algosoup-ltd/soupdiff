@@ -156,15 +156,23 @@ async function main(): Promise<void> {
   console.log("| Archetype | GT | TP / FP / FN | Precision | Recall | F1 | HIGH Recall | Naive P / R / F1 | Time |");
   console.log("|---|---:|---:|---:|---:|---:|---:|---:|---:|");
 
+  let failedGuards = 0;
+  let missingFixtures = 0;
+
   for (const gt of BENCHMARK_GROUND_TRUTH) {
     const entry = manifest.find((m) => m.id === gt.id);
-    if (!entry) continue;
+    if (!entry) {
+      missingFixtures += 1;
+      console.error(`MISSING FIXTURE IN MANIFEST: ${gt.id}`);
+      continue;
+    }
     const pdfA = new Uint8Array(await readFile(resolve(samplesDir, entry.fileNameA)));
     const pdfB = new Uint8Array(await readFile(resolve(samplesDir, entry.fileNameB)));
     const report = await comparePdfs(pdfA, pdfB);
 
     if (gt.expectUnreadable) {
       const pass = report.status === "UNREADABLE";
+      if (!pass) failedGuards += 1;
       console.log(
         `| ${gt.genre} | Guard | ${pass ? "PASS" : "FAIL"} | — | — | — | — | FAIL (0 diffs) | ${report.engine.durationMs}ms |`,
       );
@@ -213,6 +221,13 @@ async function main(): Promise<void> {
       for (const m of d.missed) console.log(`  - FN (missed): ${m}`);
       for (const e of d.extra) console.log(`  - FP (extra/split): ${e}`);
     }
+  }
+
+  if (missingFixtures > 0 || failedGuards > 0 || totFn > 0) {
+    console.error(
+      `DEMO_BENCH_GATE_FAILED: missingFixtures=${missingFixtures}, failedGuards=${failedGuards}, fn=${totFn}`,
+    );
+    process.exit(1);
   }
 }
 

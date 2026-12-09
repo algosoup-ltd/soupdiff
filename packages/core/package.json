@@ -1,7 +1,7 @@
 {
   "name": "@algosoup/soupdiff",
-  "version": "0.1.0",
-  "description": "Zero-upload, reflow-aware PDF & contract redline engine",
+  "version": "1.0.0",
+  "description": "Zero-upload, reflow-aware document redline engine for PDF, PowerPoint (.pptx), Word (.docx), and cross-format .docx <-> .pdf",
   "license": "Apache-2.0",
   "homepage": "https://github.com/algosoup-ltd/soupdiff#readme",
   "repository": {
