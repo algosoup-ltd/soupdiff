@@ -5,18 +5,48 @@ import {
   PDFString,
   StandardFonts,
   rgb,
+  type PDFFont,
   type PDFPage,
 } from "pdf-lib";
-import type { PdfRedlineReport, RedlineFinding } from "../types/index.js";
+import fontkit from "@pdf-lib/fontkit";
+import { sha256Hex } from "../crypto/sha256.js";
+import type {
+  PdfRedlineReport,
+  RedlineFinding,
+  ReviewDecision,
+} from "../types/index.js";
 
-export interface RedlineExportOptions {
-  /** Prepend a clean 1-page executive redline cover sheet summarizing all findings (default true). */
-  includeCoverSheet?: boolean;
-  fileNameA?: string;
-  fileNameB?: string;
+export class RedlineExportMismatchError extends Error {
+  readonly expectedHash: string;
+  readonly actualHash: string;
+
+  constructor(expectedHash: string, actualHash: string) {
+    super(
+      `Target PDF bytes do not match report.docBHash (expected ${expectedHash.slice(0, 12)}, got ${actualHash.slice(0, 12)}). Refusing to stamp annotations onto a mismatched document.`,
+    );
+    this.name = "RedlineExportMismatchError";
+    this.expectedHash = expectedHash;
+    this.actualHash = actualHash;
+  }
 }
 
-/** Sanitise text for WinAnsi StandardFonts used by pdf-lib cover/badges (never crashes on Unicode arrows). */
+export interface RedlineExportOptions {
+  /** Prepend a paginated executive redline cover sheet summarizing all findings (default true). */
+  includeCoverSheet?: boolean;
+  /** Append a printable Deleted Content Appendix whenever pure deletions exist (default true). */
+  includeDeletionAppendix?: boolean;
+  fileNameA?: string;
+  fileNameB?: string;
+  /** Optional portable reviewer decisions keyed by deterministic finding ID. */
+  reviewState?: Record<string, ReviewDecision>;
+  /** Optional Unicode TTF/OTF font bytes for browser callers (Node auto-loads LiberationSans). */
+  unicodeFontBytes?: Uint8Array;
+  unicodeBoldFontBytes?: Uint8Array;
+  /** Skip docBHash validation (default false — fail closed on mismatched PDF). */
+  skipHashCheck?: boolean;
+}
+
+/** Fallback WinAnsi sanitiser used only when no Unicode TTF font is available (e.g. bare browser without font bytes). */
 function toWinAnsiSafe(text: string): string {
   return text
     .replace(/→/g, "->")
@@ -24,16 +54,113 @@ function toWinAnsiSafe(text: string): string {
     .replace(/…/g, "...")
     .replace(/[“”]/g, '"')
     .replace(/[‘’]/g, "'")
-    .replace(/[^\x20-\x7E£§±°·–—]/g, " ");
+    .replace(/€/g, "EUR ")
+    .replace(/≥/g, ">=")
+    .replace(/≤/g, "<=")
+    .replace(/[^\x20-\x7E£§±°·–—À-ÿ]/g, " ");
+}
+
+function encodePdfText(text: string, hasUnicodeFont: boolean): string {
+  return hasUnicodeFont ? text : toWinAnsiSafe(text);
+}
+
+/**
+ * Loads bundled SIL-OFL LiberationSans TTF fonts from pdfjs-dist in Node.js without any
+ * network access, enabling lossless Unicode rendering (€, £, §, ≥, Müller, Zürich, —, →).
+ */
+async function tryLoadNodeUnicodeFonts(): Promise<{
+  regular?: Uint8Array;
+  bold?: Uint8Array;
+}> {
+  const proc = (globalThis as { process?: { versions?: { node?: string } } }).process;
+  if (!proc?.versions?.node) {
+    return {};
+  }
+  try {
+    // Dynamic string specifiers prevent browser bundlers (Vite/esbuild) from resolving node:* modules.
+    const fsSpec = "node:" + "fs/promises";
+    const modSpec = "node:" + "module";
+    const pathSpec = "node:" + "path";
+    const fsMod = (await import(/* @vite-ignore */ fsSpec)) as {
+      readFile: (p: string) => Promise<Uint8Array>;
+    };
+    const moduleMod = (await import(/* @vite-ignore */ modSpec)) as {
+      createRequire: (url: string) => { resolve: (id: string) => string };
+    };
+    const pathMod = (await import(/* @vite-ignore */ pathSpec)) as {
+      dirname: (p: string) => string;
+      join: (...parts: string[]) => string;
+    };
+    const req = moduleMod.createRequire(import.meta.url);
+    const pdfjsPkg = pathMod.dirname(req.resolve("pdfjs-dist/package.json"));
+    const fontDir = pathMod.join(pdfjsPkg, "standard_fonts");
+    const [regular, bold] = await Promise.all([
+      fsMod.readFile(pathMod.join(fontDir, "LiberationSans-Regular.ttf")).catch(() => undefined),
+      fsMod.readFile(pathMod.join(fontDir, "LiberationSans-Bold.ttf")).catch(() => undefined),
+    ]);
+    return {
+      regular: regular ? new Uint8Array(regular) : undefined,
+      bold: bold ? new Uint8Array(bold) : undefined,
+    };
+  } catch {
+    return {};
+  }
 }
 
 function findingRgb(f: RedlineFinding): [number, number, number] {
   if (f.severity === "HIGH") return [0.85, 0.47, 0.02]; // amber
-  if (f.category === "CLAUSE_MOVED") return [0.31, 0.27, 0.9]; // indigo
-  if (f.category === "CLAUSE_RENUMBERED") return [0.45, 0.45, 0.48]; // muted slate
-  if (f.boxesA.length === 0) return [0.02, 0.59, 0.41]; // emerald
-  if (f.boxesB.length === 0) return [0.86, 0.15, 0.15]; // crimson
-  return [0.09, 0.52, 0.78];
+  if (f.operation === "MOVE" || f.category === "CLAUSE_MOVED") return [0.31, 0.27, 0.9]; // indigo
+  if (f.operation === "RENUMBER" || f.category === "CLAUSE_RENUMBERED") return [0.45, 0.45, 0.48]; // slate
+  if (f.operation === "INSERT" || f.boxesA.length === 0) return [0.02, 0.59, 0.41]; // emerald
+  if (f.operation === "DELETE" || f.boxesB.length === 0) return [0.86, 0.15, 0.15]; // crimson
+  return [0.09, 0.52, 0.78]; // cobalt
+}
+
+/**
+ * Maps a top-left-origin viewport rect `[x0, y0, x1, y1]` (as produced by PdfJsExtractor)
+ * into raw PDF user-space coordinates accounting for `/CropBox` offsets and `/Rotate` (0/90/180/270).
+ */
+function viewportRectToPdfRect(
+  page: PDFPage,
+  rect: [number, number, number, number],
+): [number, number, number, number] {
+  const crop = page.getCropBox();
+  const rot = ((page.getRotation().angle % 360) + 360) % 360;
+  const [vx0, vy0, vx1, vy1] = rect;
+
+  const mapPoint = (vx: number, vy: number): [number, number] => {
+    if (rot === 90) {
+      return [crop.x + vy, crop.y + vx];
+    }
+    if (rot === 180) {
+      return [crop.x + crop.width - vx, crop.y + vy];
+    }
+    if (rot === 270) {
+      return [crop.x + crop.width - vy, crop.y + crop.height - vx];
+    }
+    // rot === 0
+    return [crop.x + vx, crop.y + crop.height - vy];
+  };
+
+  const corners = [
+    mapPoint(vx0, vy0),
+    mapPoint(vx1, vy0),
+    mapPoint(vx0, vy1),
+    mapPoint(vx1, vy1),
+  ];
+  const xs = corners.map((c) => c[0]);
+  const ys = corners.map((c) => c[1]);
+  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+}
+
+function appendAnnotation(doc: PDFDocument, page: PDFPage, annotDict: unknown): void {
+  const annotRef = doc.context.register(annotDict as Parameters<typeof doc.context.register>[0]);
+  const existing = page.node.lookup(PDFName.of("Annots"));
+  if (existing instanceof PDFArray) {
+    existing.push(annotRef);
+  } else {
+    page.node.set(PDFName.of("Annots"), doc.context.obj([annotRef]));
+  }
 }
 
 function attachStickyNoteAnnotation(
@@ -54,43 +181,116 @@ function attachStickyNoteAnnotation(
     C: colorRgb,
     F: 4, // Print flag
   });
-  const annotRef = doc.context.register(annotDict);
-  const existing = page.node.lookup(PDFName.of("Annots"));
-  if (existing instanceof PDFArray) {
-    existing.push(annotRef);
-  } else {
-    page.node.set(PDFName.of("Annots"), doc.context.obj([annotRef]));
+  appendAnnotation(doc, page, annotDict);
+}
+
+function attachMarkupAnnotation(
+  doc: PDFDocument,
+  page: PDFPage,
+  subtype: "Highlight" | "StrikeOut",
+  rectPdf: [number, number, number, number],
+  title: string,
+  contents: string,
+  colorRgb: [number, number, number],
+): void {
+  const [llx, lly, urx, ury] = rectPdf;
+  // PDF spec QuadPoints order: [ulx, uly, urx, ury, llx, lly, lrx, lry]
+  const quadPoints = [llx, ury, urx, ury, llx, lly, urx, lly];
+  const annotDict = doc.context.obj({
+    Type: PDFName.of("Annot"),
+    Subtype: PDFName.of(subtype),
+    Rect: rectPdf,
+    QuadPoints: quadPoints,
+    Contents: PDFString.of(toWinAnsiSafe(contents)),
+    T: PDFString.of(toWinAnsiSafe(title)),
+    C: colorRgb,
+    F: 4,
+  });
+  appendAnnotation(doc, page, annotDict);
+}
+
+function wrapText(text: string, maxChars: number): string[] {
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (!clean) return [];
+  const words = clean.split(" ");
+  const lines: string[] = [];
+  let cur = "";
+  for (const w of words) {
+    if (cur.length + w.length + (cur ? 1 : 0) <= maxChars) {
+      cur = cur ? `${cur} ${w}` : w;
+    } else {
+      if (cur) lines.push(cur);
+      cur = w.length > maxChars ? `${w.slice(0, maxChars - 1)}…` : w;
+    }
   }
+  if (cur) lines.push(cur);
+  return lines;
 }
 
 /**
- * Generates a standalone annotated Redline PDF binary from `pdfB` + `PdfRedlineReport`.
- * Stamps translucent semantic highlight overlays, finding ID tags, deletion seam markers,
- * native PDF comment annotations (clickable in Preview / Acrobat), and an optional cover sheet.
- * Runs 100% locally in Browser and Node.js with zero external calls.
+ * Generates a complete, Unicode-safe, printable Redline PDF deliverable from `pdfB` + `PdfRedlineReport`.
+ * - Verifies `sha256(pdfB) === report.docBHash` before stamping.
+ * - Embeds subsetted Unicode fonts (no WinAnsi loss on €, £, §, ≥, Müller, Zürich, —).
+ * - Paginates the Executive Summary cover sheet across as many pages as needed (zero truncation).
+ * - Emits standard `/Highlight`, `/StrikeOut`, and `/Text` annotations transformed for `/Rotate` & `/CropBox`.
+ * - Appends a printable Deleted Content Appendix so deleted clauses are legible on paper.
  */
 export async function exportRedlinePdf(
   pdfB: Uint8Array,
   report: PdfRedlineReport,
   options: RedlineExportOptions = {},
 ): Promise<Uint8Array> {
+  if (!options.skipHashCheck && report.docBHash && report.formatB === "pdf") {
+    const actualHash = sha256Hex(pdfB);
+    if (actualHash !== report.docBHash) {
+      throw new RedlineExportMismatchError(report.docBHash, actualHash);
+    }
+  }
+
   const includeCoverSheet = options.includeCoverSheet ?? true;
+  const includeDeletionAppendix = options.includeDeletionAppendix ?? true;
   const doc = await PDFDocument.load(pdfB);
-  const boldFont = await doc.embedFont(StandardFonts.HelveticaBold);
-  const bodyFont = await doc.embedFont(StandardFonts.Helvetica);
-  const monoFont = await doc.embedFont(StandardFonts.Courier);
+
+  let bodyFont: PDFFont;
+  let boldFont: PDFFont;
+  let monoFont: PDFFont;
+  let hasUnicodeFont = false;
+
+  const nodeFonts =
+    options.unicodeFontBytes ? {} : await tryLoadNodeUnicodeFonts();
+  const regBytes = options.unicodeFontBytes ?? nodeFonts.regular;
+  const boldBytes = options.unicodeBoldFontBytes ?? nodeFonts.bold ?? regBytes;
+
+  if (regBytes && boldBytes) {
+    doc.registerFontkit(fontkit);
+    bodyFont = await doc.embedFont(regBytes, { subset: true });
+    boldFont = await doc.embedFont(boldBytes, { subset: true });
+    monoFont = bodyFont;
+    hasUnicodeFont = true;
+  } else {
+    boldFont = await doc.embedFont(StandardFonts.HelveticaBold);
+    bodyFont = await doc.embedFont(StandardFonts.Helvetica);
+    monoFont = await doc.embedFont(StandardFonts.Courier);
+  }
 
   const originalPages = doc.getPages();
 
-  // 1. Stamp highlights, deletion seams, and native PDF comment annotations onto v2 pages.
+  // 1. Stamp semantic highlights, standard PDF markup annotations, and deletion seam markers.
   for (const f of report.findings) {
     const [r, g, b] = findingRgb(f);
+    const review = options.reviewState?.[f.id];
     const noteBodyParts = [f.title];
     if (f.beforeText) noteBodyParts.push(`Before: ${f.beforeText}`);
     if (f.afterText) noteBodyParts.push(`After: ${f.afterText}`);
     if (f.contextLabel) noteBodyParts.push(`Context: ${f.contextLabel}`);
+    if (f.ruleId) noteBodyParts.push(`Rule: ${f.ruleId} — ${f.ruleRationale}`);
     if (f.renumberedItems?.length) {
       noteBodyParts.push(`Renumbered: ${f.renumberedItems.join(", ")}`);
+    }
+    if (review) {
+      noteBodyParts.push(
+        `Review: [${review.status.toUpperCase()}]${review.note ? ` ${review.note}` : ""}`,
+      );
     }
     const noteBody = noteBodyParts.join("\n");
 
@@ -98,37 +298,49 @@ export async function exportRedlinePdf(
       f.boxesB.forEach((box, idx) => {
         const page = originalPages[box.page - 1];
         if (!page) return;
-        const { height } = page.getSize();
-        const [x0, y0, x1, y1] = box.rect;
-        const pdfY = Math.max(0, height - y1);
-        const w = Math.max(4, x1 - x0);
-        const h = Math.max(8, y1 - y0);
+        const pdfRect = viewportRectToPdfRect(page, box.rect);
+        const [llx, lly, urx, ury] = pdfRect;
+        const w = Math.max(4, urx - llx);
+        const h = Math.max(8, ury - lly);
 
         page.drawRectangle({
-          x: x0,
-          y: pdfY,
+          x: llx,
+          y: lly,
           width: w,
           height: h,
           color: rgb(r, g, b),
-          opacity: 0.22,
+          opacity: 0.2,
           borderColor: rgb(r, g, b),
           borderWidth: 0.8,
           borderOpacity: 0.78,
         });
 
+        attachMarkupAnnotation(
+          doc,
+          page,
+          "Highlight",
+          [llx, lly, llx + w, lly + h],
+          `soupdiff ${f.id} [${f.severity}]`,
+          noteBody,
+          [r, g, b],
+        );
+
         if (idx === 0) {
-          const tagY = Math.min(height - 14, pdfY + h + 2);
+          const { height } = page.getSize();
+          const tagText = `#${f.displayIndex} ${f.id.slice(0, 8)}`;
+          const tagW = Math.max(44, tagText.length * 4.3 + 6);
+          const tagY = Math.min(height - 14, lly + h + 2);
           page.drawRectangle({
-            x: x0,
+            x: llx,
             y: tagY,
-            width: 34,
+            width: tagW,
             height: 11,
             color: rgb(0.06, 0.06, 0.06),
           });
-          page.drawText(toWinAnsiSafe(f.id), {
-            x: x0 + 3,
+          page.drawText(encodePdfText(tagText, hasUnicodeFont), {
+            x: llx + 3,
             y: tagY + 2.5,
-            size: 7,
+            size: 6.8,
             font: monoFont,
             color: rgb(0.97, 0.96, 0.95),
           });
@@ -136,7 +348,7 @@ export async function exportRedlinePdf(
           attachStickyNoteAnnotation(
             doc,
             page,
-            [x0, pdfY, x0 + 16, pdfY + 16],
+            [llx, lly, llx + 16, lly + 16],
             `soupdiff ${f.id} [${f.severity}]`,
             noteBody,
             [r, g, b],
@@ -144,36 +356,54 @@ export async function exportRedlinePdf(
         }
       });
     } else if (f.anchorB) {
-      // Pure deletion: stamp a crisp crimson seam marker where content was removed.
       const page = originalPages[f.anchorB.page - 1];
       if (page) {
-        const { height } = page.getSize();
-        const pdfY = Math.max(8, height - f.anchorB.y);
+        const seamRect = viewportRectToPdfRect(page, [
+          f.anchorB.x0,
+          Math.max(0, f.anchorB.y - 4),
+          f.anchorB.x1,
+          f.anchorB.y + 4,
+        ]);
+        const [llx, lly, urx, ury] = seamRect;
+        const midY = (lly + ury) / 2;
+
         page.drawLine({
-          start: { x: f.anchorB.x0, y: pdfY },
-          end: { x: f.anchorB.x1, y: pdfY },
+          start: { x: llx, y: midY },
+          end: { x: urx, y: midY },
           thickness: 1.4,
           color: rgb(0.86, 0.15, 0.15),
           dashArray: [4, 3],
         });
+        const badgeText = `- #${f.displayIndex} removed (see Deletion Appendix)`;
+        const badgeW = Math.min(260, badgeText.length * 4.3 + 8);
         page.drawRectangle({
-          x: f.anchorB.x0,
-          y: pdfY + 2,
-          width: 70,
+          x: llx,
+          y: midY + 2,
+          width: badgeW,
           height: 11,
           color: rgb(0.86, 0.15, 0.15),
         });
-        page.drawText(toWinAnsiSafe(`- ${f.id} removed`), {
-          x: f.anchorB.x0 + 4,
-          y: pdfY + 4.5,
-          size: 7,
+        page.drawText(encodePdfText(badgeText, hasUnicodeFont), {
+          x: llx + 4,
+          y: midY + 4.5,
+          size: 6.8,
           font: monoFont,
           color: rgb(1, 1, 1),
         });
+
+        attachMarkupAnnotation(
+          doc,
+          page,
+          "StrikeOut",
+          [llx, midY - 3, urx, midY + 3],
+          `soupdiff ${f.id} [REMOVED]`,
+          noteBody,
+          [0.86, 0.15, 0.15],
+        );
         attachStickyNoteAnnotation(
           doc,
           page,
-          [f.anchorB.x0, pdfY, f.anchorB.x0 + 16, pdfY + 16],
+          [llx, midY, llx + 16, midY + 16],
           `soupdiff ${f.id} [REMOVED]`,
           noteBody,
           [0.86, 0.15, 0.15],
@@ -182,126 +412,258 @@ export async function exportRedlinePdf(
     }
   }
 
-  // 2. Prepend Executive Redline Cover Sheet summarizing every finding.
-  if (includeCoverSheet) {
-    const cover = doc.insertPage(0, [595.28, 841.89]);
+  // 2. Append printable Deleted Content Appendix so deleted clauses are legible on paper.
+  const deletions = report.findings.filter((f) => f.boxesB.length === 0 && (f.beforeText || f.title));
+  if (includeDeletionAppendix && deletions.length > 0) {
     const marginX = 48;
+    let appPage = doc.addPage([595.28, 841.89]);
     let y = 790;
+    let appPageNum = 1;
 
-    cover.drawRectangle({
-      x: marginX,
-      y: y - 54,
-      width: 595.28 - marginX * 2,
-      height: 54,
-      color: rgb(0.06, 0.06, 0.06),
-    });
-    cover.drawText("soupdiff  |  REDLINE AUDIT SUMMARY", {
-      x: marginX + 14,
-      y: y - 24,
-      size: 13,
-      font: boldFont,
-      color: rgb(0.97, 0.96, 0.95),
-    });
-    cover.drawText(
-      toWinAnsiSafe(
-        `Local zero-upload comparison  |  ${options.fileNameA ?? "v1.pdf"} (${report.summary.pagesA}p) -> ${options.fileNameB ?? "v2.pdf"} (${report.summary.pagesB}p)`,
-      ),
-      {
-        x: marginX + 14,
-        y: y - 41,
-        size: 8.5,
-        font: monoFont,
-        color: rgb(0.76, 0.76, 0.74),
-      },
-    );
-    y -= 74;
+    const drawAppendixHeader = (page: PDFPage, num: number) => {
+      page.drawRectangle({
+        x: marginX,
+        y: 790 - 42,
+        width: 595.28 - marginX * 2,
+        height: 42,
+        color: rgb(0.55, 0.1, 0.1),
+      });
+      page.drawText(
+        encodePdfText(`DELETED CONTENT APPENDIX  (Page ${num})`, hasUnicodeFont),
+        { x: marginX + 14, y: 790 - 20, size: 11.5, font: boldFont, color: rgb(1, 1, 1) },
+      );
+      page.drawText(
+        encodePdfText(
+          `${deletions.length} removed item(s) present in Document A (${options.fileNameA ?? "v1.pdf"}) but absent from Document B`,
+          hasUnicodeFont,
+        ),
+        { x: marginX + 14, y: 790 - 34, size: 8, font: bodyFont, color: rgb(0.95, 0.88, 0.88) },
+      );
+    };
 
-    const s = report.summary;
-    cover.drawText(
-      toWinAnsiSafe(
-        `Findings: ${report.findings.length} total  |  ${s.highRiskChanges} HIGH risk  |  ${s.tableChanges} table  |  ${s.movedClauses} moved  |  ${s.renumberedClauses} renumbered  |  ${s.ignoredPaginationNoiseItems} margins suppressed`,
-      ),
-      {
+    drawAppendixHeader(appPage, appPageNum);
+    y = 730;
+
+    for (const del of deletions) {
+      const textLines = wrapText(del.beforeText ?? del.title, 86);
+      const blockHeight = 28 + textLines.length * 12;
+      if (y - blockHeight < 54) {
+        appPage = doc.addPage([595.28, 841.89]);
+        appPageNum += 1;
+        drawAppendixHeader(appPage, appPageNum);
+        y = 730;
+      }
+
+      const pA = del.boxesA[0]?.page;
+      const pB = del.anchorB?.page;
+      const locLine = `#${del.displayIndex}  ${del.id}  [${del.severity}]  ${del.location}  |  Removed from v1 p.${pA ?? "?"}${pB ? ` (seam on v2 p.${pB})` : ""}`;
+      appPage.drawText(encodePdfText(locLine, hasUnicodeFont), {
         x: marginX,
         y,
-        size: 9,
-        font: monoFont,
-        color: rgb(0.15, 0.15, 0.15),
-      },
-    );
-    y -= 14;
-    cover.drawLine({
-      start: { x: marginX, y },
-      end: { x: 595.28 - marginX, y },
-      thickness: 0.7,
-      color: rgb(0.75, 0.75, 0.72),
-    });
-    y -= 20;
-
-    // Table header
-    cover.drawText("ID", { x: marginX, y, size: 8.5, font: boldFont });
-    cover.drawText("SEV", { x: marginX + 44, y, size: 8.5, font: boldFont });
-    cover.drawText("CATEGORY", { x: marginX + 86, y, size: 8.5, font: boldFont });
-    cover.drawText("PAGE", { x: marginX + 178, y, size: 8.5, font: boldFont });
-    cover.drawText("SUMMARY", { x: marginX + 228, y, size: 8.5, font: boldFont });
-    y -= 10;
-    cover.drawLine({
-      start: { x: marginX, y },
-      end: { x: 595.28 - marginX, y },
-      thickness: 0.5,
-      color: rgb(0.82, 0.82, 0.8),
-    });
-    y -= 16;
-
-    const maxRows = 32;
-    for (const f of report.findings.slice(0, maxRows)) {
-      if (y < 60) break;
-      const [r, g, b] = findingRgb(f);
-      const pA = f.boxesA[0]?.page;
-      const pB = f.boxesB[0]?.page ?? f.anchorB?.page;
-      const pageLabel = pA && pB && pA !== pB ? `${pA}->${pB}` : `p.${pB ?? pA ?? 1}`;
-
-      cover.drawText(toWinAnsiSafe(f.id), { x: marginX, y, size: 8.2, font: monoFont });
-      cover.drawText(toWinAnsiSafe(f.severity), {
-        x: marginX + 44,
-        y,
-        size: 8.2,
+        size: 8.5,
         font: boldFont,
-        color: rgb(r, g, b),
+        color: rgb(0.7, 0.12, 0.12),
       });
-      cover.drawText(toWinAnsiSafe(f.category), {
-        x: marginX + 86,
-        y,
-        size: 7.8,
-        font: monoFont,
-        color: rgb(0.28, 0.28, 0.28),
-      });
-      cover.drawText(toWinAnsiSafe(pageLabel), {
-        x: marginX + 178,
-        y,
-        size: 8.2,
-        font: monoFont,
-      });
-      cover.drawText(toWinAnsiSafe(f.title.slice(0, 56)), {
-        x: marginX + 228,
-        y,
-        size: 8.4,
-        font: bodyFont,
-        color: rgb(0.1, 0.1, 0.1),
-      });
-      y -= 17;
+      y -= 13;
+
+      for (const line of textLines) {
+        appPage.drawText(encodePdfText(line, hasUnicodeFont), {
+          x: marginX + 8,
+          y,
+          size: 8.5,
+          font: bodyFont,
+          color: rgb(0.15, 0.15, 0.15),
+        });
+        y -= 12;
+      }
+      y -= 10;
+    }
+  }
+
+  // 3. Prepend auto-paginated Executive Redline Cover Sheet(s) — ZERO truncation even at 100+ findings.
+  if (includeCoverSheet) {
+    const marginX = 48;
+    const rowsPerFirstPage = report.status === "PARTIAL" ? 30 : 34;
+    const rowsPerContinuationPage = 40;
+    const chunks: RedlineFinding[][] = [];
+
+    if (report.findings.length === 0) {
+      chunks.push([]);
+    } else {
+      chunks.push(report.findings.slice(0, rowsPerFirstPage));
+      let cursor = rowsPerFirstPage;
+      while (cursor < report.findings.length) {
+        chunks.push(report.findings.slice(cursor, cursor + rowsPerContinuationPage));
+        cursor += rowsPerContinuationPage;
+      }
     }
 
-    cover.drawText(
-      "Generated 100% locally by soupdiff (Apache-2.0) — click any highlighted annotation on subsequent pages to view exact before/after diffs.",
-      {
+    const totalCoverPages = chunks.length;
+
+    chunks.forEach((chunk, pageIdx) => {
+      const cover = doc.insertPage(pageIdx, [595.28, 841.89]);
+      let y = 790;
+
+      cover.drawRectangle({
         x: marginX,
-        y: 34,
-        size: 7.5,
-        font: monoFont,
-        color: rgb(0.45, 0.45, 0.45),
-      },
-    );
+        y: y - 54,
+        width: 595.28 - marginX * 2,
+        height: 54,
+        color: rgb(0.06, 0.06, 0.06),
+      });
+      cover.drawText(
+        encodePdfText(
+          totalCoverPages > 1
+            ? `soupdiff  |  REDLINE AUDIT SUMMARY  (${pageIdx + 1}/${totalCoverPages})`
+            : "soupdiff  |  REDLINE AUDIT SUMMARY",
+          hasUnicodeFont,
+        ),
+        {
+          x: marginX + 14,
+          y: y - 24,
+          size: 12.5,
+          font: boldFont,
+          color: rgb(0.97, 0.96, 0.95),
+        },
+      );
+      cover.drawText(
+        encodePdfText(
+          `Local zero-upload comparison  |  ${options.fileNameA ?? "v1.pdf"} (${report.summary.pagesA}p) → ${options.fileNameB ?? "v2.pdf"} (${report.summary.pagesB}p)  |  v${report.engine.version}`,
+          hasUnicodeFont,
+        ),
+        {
+          x: marginX + 14,
+          y: y - 41,
+          size: 8.2,
+          font: monoFont,
+          color: rgb(0.76, 0.76, 0.74),
+        },
+      );
+      y -= 72;
+
+      if (pageIdx === 0) {
+        if (report.status === "PARTIAL") {
+          cover.drawRectangle({
+            x: marginX,
+            y: y - 26,
+            width: 595.28 - marginX * 2,
+            height: 26,
+            color: rgb(0.96, 0.9, 0.75),
+            borderColor: rgb(0.85, 0.47, 0.02),
+            borderWidth: 1,
+          });
+          const issueNote = report.readabilityIssues.map((i) => i.message).join(" | ").slice(0, 105);
+          cover.drawText(
+            encodePdfText(`PARTIAL COVERAGE WARNING: ${issueNote}`, hasUnicodeFont),
+            {
+              x: marginX + 8,
+              y: y - 16,
+              size: 7.8,
+              font: boldFont,
+              color: rgb(0.55, 0.28, 0.0),
+            },
+          );
+          y -= 38;
+        }
+
+        const s = report.summary;
+        cover.drawText(
+          encodePdfText(
+            `Findings: ${report.findings.length} total  |  ${s.highRiskChanges} HIGH  |  ${s.tableChanges} table  |  ${s.movedClauses} moved  |  ${s.renumberedClauses} renumbered  |  ${s.ignoredPaginationNoiseItems} margins suppressed`,
+            hasUnicodeFont,
+          ),
+          {
+            x: marginX,
+            y,
+            size: 8.5,
+            font: monoFont,
+            color: rgb(0.15, 0.15, 0.15),
+          },
+        );
+        y -= 14;
+        cover.drawLine({
+          start: { x: marginX, y },
+          end: { x: 595.28 - marginX, y },
+          thickness: 0.7,
+          color: rgb(0.75, 0.75, 0.72),
+        });
+        y -= 18;
+      }
+
+      // Column headers
+      cover.drawText("ID", { x: marginX, y, size: 8, font: boldFont });
+      cover.drawText("SEV", { x: marginX + 74, y, size: 8, font: boldFont });
+      cover.drawText("LOCATION", { x: marginX + 114, y, size: 8, font: boldFont });
+      cover.drawText("PAGE", { x: marginX + 188, y, size: 8, font: boldFont });
+      cover.drawText("SUMMARY", { x: marginX + 232, y, size: 8, font: boldFont });
+      y -= 9;
+      cover.drawLine({
+        start: { x: marginX, y },
+        end: { x: 595.28 - marginX, y },
+        thickness: 0.5,
+        color: rgb(0.82, 0.82, 0.8),
+      });
+      y -= 15;
+
+      for (const f of chunk) {
+        const [r, g, b] = findingRgb(f);
+        const pA = f.boxesA[0]?.page;
+        const pB = f.boxesB[0]?.page ?? f.anchorB?.page;
+        const pageLabel = pA && pB && pA !== pB ? `${pA}→${pB}` : `p.${pB ?? pA ?? 1}`;
+        const reviewTag = options.reviewState?.[f.id]
+          ? `[${options.reviewState[f.id]!.status.toUpperCase()}] `
+          : "";
+
+        cover.drawText(encodePdfText(f.id, hasUnicodeFont), {
+          x: marginX,
+          y,
+          size: 7.4,
+          font: monoFont,
+        });
+        cover.drawText(encodePdfText(f.severity, hasUnicodeFont), {
+          x: marginX + 74,
+          y,
+          size: 7.6,
+          font: boldFont,
+          color: rgb(r, g, b),
+        });
+        cover.drawText(encodePdfText(f.location, hasUnicodeFont), {
+          x: marginX + 114,
+          y,
+          size: 7.2,
+          font: monoFont,
+          color: rgb(0.28, 0.28, 0.28),
+        });
+        cover.drawText(encodePdfText(pageLabel, hasUnicodeFont), {
+          x: marginX + 188,
+          y,
+          size: 7.6,
+          font: monoFont,
+        });
+        cover.drawText(encodePdfText(`${reviewTag}${f.title}`.slice(0, 58), hasUnicodeFont), {
+          x: marginX + 232,
+          y,
+          size: 8,
+          font: bodyFont,
+          color: rgb(0.1, 0.1, 0.1),
+        });
+        y -= 16;
+      }
+
+      cover.drawText(
+        encodePdfText(
+          "Generated 100% locally by soupdiff (Apache-2.0) — unsigned review copy. Highlighted annotations carry full before/after diffs.",
+          hasUnicodeFont,
+        ),
+        {
+          x: marginX,
+          y: 30,
+          size: 7.2,
+          font: monoFont,
+          color: rgb(0.45, 0.45, 0.45),
+        },
+      );
+    });
   }
 
   return doc.save();

@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,8 +24,8 @@ async function runCli(args: string[]): Promise<{ code: number; stdout: string; s
   }
 }
 
-describe("I3 — CLI Exit Codes & Cross-Surface Parity (Library == CLI == MCP)", () => {
-  it("CLI exits 1 on changed PDF, exits 0 on identical PDF, and exits 2 on scanned PDF", async () => {
+describe("I3 & Wave 2 — CLI Exit Codes, Policy/Batch/CSV, Paginated MCP & Path Confinement", () => {
+  it("CLI exits 1 on changed PDF, 0 on identical, 2 on scanned, and 64 on unknown flags", async () => {
     const msaA = resolve(samplesDir, "msa-contract-v1.pdf");
     const msaB = resolve(samplesDir, "msa-contract-v2.pdf");
     const scanA = resolve(samplesDir, "scanned-exhibit-v1.pdf");
@@ -49,40 +49,134 @@ describe("I3 — CLI Exit Codes & Cross-Surface Parity (Library == CLI == MCP)",
     const scanRun = await runCli([scanA, scanB, "--json"]);
     expect(scanRun.code).toBe(2);
     expect((JSON.parse(scanRun.stdout) as PdfRedlineReport).status).toBe("UNREADABLE");
+
+    const badFlagRun = await runCli([msaA, msaB, "--totally-unknown-flag"]);
+    expect(badFlagRun.code).toBe(64);
+    expect(badFlagRun.stderr).toContain("Unknown flag");
   });
 
-  it("MCP stdio server advertises compare_pdfs and returns identical findings to core library", async () => {
+  it("CLI supports batch folder comparison, deterministic policy files, and analyst CSV export", async () => {
+    const work = await mkdtemp(join(tmpdir(), "soupdiff-batch-"));
+    try {
+      const dirA = join(work, "v1");
+      const dirB = join(work, "v2");
+      await Promise.all([mkdir(dirA), mkdir(dirB)]);
+
+      await copyFile(resolve(samplesDir, "msa-contract-v1.pdf"), join(dirA, "msa.pdf"));
+      await copyFile(resolve(samplesDir, "msa-contract-v2.pdf"), join(dirB, "msa.pdf"));
+      await copyFile(resolve(samplesDir, "rate-card-v1.pdf"), join(dirA, "rates.pdf"));
+      await copyFile(resolve(samplesDir, "rate-card-v1.pdf"), join(dirB, "rates.pdf"));
+      await copyFile(resolve(samplesDir, "offer-letter-v2.pdf"), join(dirB, "new-offer.pdf"));
+
+      const policyFile = join(work, "soupdiff.policy.json");
+      await writeFile(
+        policyFile,
+        JSON.stringify({
+          schemaVersion: "1.0",
+          highRiskTerms: ["residency"],
+          ignorePatterns: ["BASELINE DRAFT"],
+        }),
+        "utf8",
+      );
+
+      const csvPath = join(work, "findings.csv");
+      const run = await runCli([dirA, dirB, "--policy", policyFile, "--csv", csvPath, "--json"]);
+      expect(run.code).toBe(1);
+
+      const batch = JSON.parse(run.stdout) as {
+        mode: string;
+        addedFiles: string[];
+        removedFiles: string[];
+        summary: { pairedCount: number; totalFindings: number };
+      };
+      expect(batch.mode).toBe("batch");
+      expect(batch.summary.pairedCount).toBe(2);
+      expect(batch.addedFiles).toEqual(["new-offer.pdf"]);
+      expect(batch.removedFiles).toEqual([]);
+
+      const csv = await readFile(csvPath, "utf8");
+      expect(csv.split("\n")[0]).toContain("findingId,displayIndex,severity,operation,location");
+      expect(csv).toContain("msa.pdf");
+      // Ignored pattern must be excluded from exported rows
+      expect(csv).not.toContain("BASELINE DRAFT");
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+  });
+
+  it("MCP server exposes compare_pdfs, get_findings pagination, export_redline_pdf, and enforces --allow-dir", async () => {
+    const outDir = await mkdtemp(join(tmpdir(), "soupdiff-mcp-"));
     const transport = new StdioClientTransport({
       command: process.execPath,
-      args: [binPath, "--mcp"],
+      args: [binPath, "--mcp", "--allow-dir", samplesDir, "--allow-dir", outDir],
     });
-    const client = new Client({ name: "soupdiff-test-client", version: "0.1.0" });
+    const client = new Client({ name: "soupdiff-test-client", version: "1.0.0" });
     await client.connect(transport);
 
     try {
       const listed = await client.listTools();
-      expect(listed.tools.some((t) => t.name === "compare_pdfs")).toBe(true);
+      const names = listed.tools.map((t) => t.name);
+      expect(names).toContain("compare_pdfs");
+      expect(names).toContain("get_findings");
+      expect(names).toContain("export_redline_pdf");
 
       const rateA = resolve(samplesDir, "rate-card-v1.pdf");
       const rateB = resolve(samplesDir, "rate-card-v2.pdf");
 
-      const called = await client.callTool({
+      // Default call omits heavy geometry boxes and returns compact handle + pagination metadata
+      const compactCall = await client.callTool({
         name: "compare_pdfs",
-        arguments: { pathA: rateA, pathB: rateB },
+        arguments: { pathA: rateA, pathB: rateB, limit: 2 },
       });
+      const compactJson = JSON.parse(
+        (compactCall.content as Array<{ text: string }>)[0]!.text,
+      ) as {
+        reportId: string;
+        hasMore: boolean;
+        nextCursor: number | null;
+        findings: Array<Record<string, unknown>>;
+        summary: PdfRedlineReport["summary"];
+      };
+      expect(compactJson.reportId).toMatch(/^rpt_[0-9a-f]{12}$/);
+      expect(compactJson.findings).toHaveLength(2);
+      expect(compactJson.findings[0]).not.toHaveProperty("boxesB");
 
-      const firstBlock = (called.content as Array<{ type: string; text?: string }>)[0];
-      expect(firstBlock?.type).toBe("text");
-      const mcpReport = JSON.parse(firstBlock!.text!) as PdfRedlineReport;
-
+      // Paginate via get_findings with includeGeometry: true and verify full parity with library
       const libReport = await comparePdfs(
         new Uint8Array(await readFile(rateA)),
         new Uint8Array(await readFile(rateB)),
       );
-      expect(mcpReport.findings).toEqual(libReport.findings);
-      expect(mcpReport.summary).toEqual(libReport.summary);
+      const pageAll = await client.callTool({
+        name: "get_findings",
+        arguments: { reportId: compactJson.reportId, cursor: 0, limit: 50, includeGeometry: true },
+      });
+      const pageJson = JSON.parse((pageAll.content as Array<{ text: string }>)[0]!.text) as {
+        findings: PdfRedlineReport["findings"];
+      };
+      expect(pageJson.findings).toEqual(libReport.findings);
+      expect(compactJson.summary).toEqual(libReport.summary);
+
+      // Export inside allowed outDir succeeds
+      const allowedOut = join(outDir, "mcp-redline.pdf");
+      const exportOk = await client.callTool({
+        name: "export_redline_pdf",
+        arguments: { reportId: compactJson.reportId, outputPdfPath: allowedOut },
+      });
+      expect(exportOk.isError).toBeFalsy();
+      expect((await stat(allowedOut)).size).toBeGreaterThan(5_000);
+
+      // Path traversal outside --allow-dir MUST fail loudly
+      const traversal = await client.callTool({
+        name: "export_redline_pdf",
+        arguments: {
+          reportId: compactJson.reportId,
+          outputPdfPath: join(outDir, "..", "escaped-redline.pdf"),
+        },
+      });
+      expect(traversal.isError).toBe(true);
     } finally {
       await client.close();
+      await rm(outDir, { recursive: true, force: true });
     }
   });
 

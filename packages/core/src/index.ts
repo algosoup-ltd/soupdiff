@@ -37,7 +37,11 @@ export {
 } from "./extract/PdfExtractor.js";
 export { PdfJsExtractor } from "./extract/PdfJsExtractor.js";
 export { evaluateDocumentCoverage, checkReadability } from "./extract/ReadabilityGuard.js";
-export { exportRedlinePdf, type RedlineExportOptions } from "./export/RedlinePdfExporter.js";
+export {
+  exportRedlinePdf,
+  RedlineExportMismatchError,
+  type RedlineExportOptions,
+} from "./export/RedlinePdfExporter.js";
 
 export const SOUPDIFF_VERSION = "1.0.0";
 

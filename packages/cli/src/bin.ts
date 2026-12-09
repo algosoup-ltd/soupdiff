@@ -1,107 +1,448 @@
 #!/usr/bin/env node
-import { readFile, writeFile } from "node:fs/promises";
-import { basename, resolve } from "node:path";
-import { comparePdfs, exportRedlinePdf } from "@algosoup/soupdiff";
+import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { basename, extname, join, relative, resolve } from "node:path";
+import {
+  comparePdfs,
+  exportRedlinePdf,
+  type ComparisonPolicy,
+  type PdfRedlineReport,
+  type ReviewSidecarFile,
+} from "@algosoup/soupdiff";
 import { formatTerminalReport } from "./formatTerminal.js";
 import { runMcpStdioServer } from "./mcpServer.js";
 
-const USAGE = `soupdiff — Zero-upload, reflow-aware PDF & contract redline CLI + MCP
+const USAGE = `soupdiff — Zero-upload, reflow-aware document redline CLI + MCP (PDF · PPTX · DOCX)
 
 Usage:
   soupdiff <v1.pdf> <v2.pdf> [options]
-  soupdiff --mcp
+  soupdiff <dirA/> <dirB/> [options]
+  soupdiff --mcp [--allow-dir <dir>]...
 
 Options:
-  --json             Emit machine-readable PdfRedlineReport JSON to stdout
-  --out <path.pdf>   Export annotated Redline PDF with native highlight & comment annotations
-  --no-cover         Omit the Page 1 executive summary cover sheet when using --out
-  --fail-on-high     Exit 1 only when HIGH-risk numeric/modal changes exist (default: exit 1 on any diff)
-  --no-margins       Disable repeating header/footer suppression
-  --mcp              Start Model Context Protocol stdio server exposing compare_pdfs
-  -h, --help         Show this help text
+  --json [path]         Emit machine-readable RedlineReport v1.0 JSON (stdout or file)
+  --csv <path.csv>      Export flat analyst-ready CSV rows of all findings
+  --out <path.pdf>      Export annotated Unicode Redline PDF (single-pair mode)
+  --out-dir <dir>       Export annotated Redline PDFs per changed file (batch dir mode)
+  --no-cover            Omit executive summary cover sheet when exporting Redline PDF
+  --policy <file.json>  Load deterministic soupdiff.policy.json rules
+  --review <file.json>  Load portable .soupdiff-review.json sidecar into exported Redline PDF
+  --fail-on-high        Exit 1 only when HIGH-risk changes exist (default: exit 1 on any diff)
+  --no-margins          Disable repeating header/footer suppression
+  --password <pw>       Password for both encrypted PDFs
+  --password-a <pw>     Password for baseline PDF (v1)
+  --password-b <pw>     Password for revised PDF (v2)
+  --max-pages <n>       Enforce maximum page budget per document
+  --timeout-ms <ms>     Enforce maximum comparison wall-clock budget in milliseconds
+  --mcp                 Start Model Context Protocol stdio server
+  --allow-dir <dir>     Confine MCP file reads/writes to allowed root directory (repeatable)
+  -h, --help            Show this help text
 
 Exit codes:
-  0  No substantive differences (or below --fail-on-high threshold)
-  1  Substantive differences detected
-  2  Unreadable, encrypted, scanned (no text layer), or invalid input
+  0   No substantive differences (or below --fail-on-high threshold)
+  1   Substantive differences or policy violations detected
+  2   Unreadable, PARTIAL coverage, encrypted, corrupt, or budget exceeded
+  64  Invalid CLI usage or unknown flag
 `;
+
+const SUPPORTED_EXTS = new Set([".pdf", ".docx", ".pptx"]);
+
+function csvEscape(value: string | number | undefined): string {
+  if (value === undefined) return "";
+  const s = String(value);
+  if (/[",\n\r]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+function findingsToCsvRows(fileLabel: string, report: PdfRedlineReport): string[] {
+  return report.findings.map((f) =>
+    [
+      fileLabel,
+      f.id,
+      f.displayIndex,
+      f.severity,
+      f.operation,
+      f.location,
+      f.classification,
+      f.boxesA[0]?.page ?? f.anchorA?.page ?? "",
+      f.boxesB[0]?.page ?? f.anchorB?.page ?? "",
+      f.beforeText ?? "",
+      f.afterText ?? "",
+      f.numericDelta?.absDelta ?? "",
+      f.numericDelta?.pctDelta ?? "",
+      f.ruleId,
+    ]
+      .map(csvEscape)
+      .join(","),
+  );
+}
+
+const CSV_HEADER =
+  "file,findingId,displayIndex,severity,operation,location,classification,pageA,pageB,before,after,absDelta,pctDelta,ruleId";
+
+async function walkSupportedFiles(rootDir: string): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const walk = async (dir: string): Promise<void> => {
+    const entries = await readdir(dir, { withFileTypes: true });
+    for (const ent of entries) {
+      if (ent.name.startsWith(".")) continue;
+      const full = join(dir, ent.name);
+      if (ent.isDirectory()) {
+        await walk(full);
+      } else if (ent.isFile() && SUPPORTED_EXTS.has(extname(ent.name).toLowerCase())) {
+        const rel = relative(rootDir, full).replace(/\\/g, "/");
+        out.set(rel, full);
+      }
+    }
+  };
+  await walk(rootDir);
+  return out;
+}
+
+interface ParsedCli {
+  mcp: boolean;
+  help: boolean;
+  allowDirs: string[];
+  jsonMode: boolean;
+  jsonOutPath?: string;
+  csvOutPath?: string;
+  outPdfPath?: string;
+  outDirPath?: string;
+  policyPath?: string;
+  reviewPath?: string;
+  failOnHigh: boolean;
+  suppressMargins: boolean;
+  includeCoverSheet: boolean;
+  passwordA?: string;
+  passwordB?: string;
+  maxPages?: number;
+  timeoutMs?: number;
+  positional: string[];
+}
+
+function parseCliArgs(args: string[]): ParsedCli {
+  const parsed: ParsedCli = {
+    mcp: false,
+    help: false,
+    allowDirs: [],
+    jsonMode: false,
+    failOnHigh: false,
+    suppressMargins: true,
+    includeCoverSheet: true,
+    positional: [],
+  };
+
+  const requireValue = (flag: string, idx: number): string => {
+    const val = args[idx + 1];
+    if (!val || val.startsWith("-")) {
+      process.stderr.write(`Error: ${flag} requires a value.\n`);
+      process.exit(64);
+    }
+    return val;
+  };
+
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "-h" || a === "--help") {
+      parsed.help = true;
+    } else if (a === "--mcp") {
+      parsed.mcp = true;
+    } else if (a === "--allow-dir") {
+      parsed.allowDirs.push(resolve(requireValue(a, i)));
+      i++;
+    } else if (a === "--json") {
+      parsed.jsonMode = true;
+      const next = args[i + 1];
+      if (next && !next.startsWith("-") && next.endsWith(".json")) {
+        parsed.jsonOutPath = next;
+        i++;
+      }
+    } else if (a === "--csv") {
+      parsed.csvOutPath = requireValue(a, i);
+      i++;
+    } else if (a === "--out") {
+      parsed.outPdfPath = requireValue(a, i);
+      i++;
+    } else if (a === "--out-dir") {
+      parsed.outDirPath = requireValue(a, i);
+      i++;
+    } else if (a === "--policy") {
+      parsed.policyPath = requireValue(a, i);
+      i++;
+    } else if (a === "--review") {
+      parsed.reviewPath = requireValue(a, i);
+      i++;
+    } else if (a === "--fail-on-high") {
+      parsed.failOnHigh = true;
+    } else if (a === "--no-margins") {
+      parsed.suppressMargins = false;
+    } else if (a === "--no-cover") {
+      parsed.includeCoverSheet = false;
+    } else if (a === "--password") {
+      const pw = requireValue(a, i);
+      parsed.passwordA = pw;
+      parsed.passwordB = pw;
+      i++;
+    } else if (a === "--password-a") {
+      parsed.passwordA = requireValue(a, i);
+      i++;
+    } else if (a === "--password-b") {
+      parsed.passwordB = requireValue(a, i);
+      i++;
+    } else if (a === "--max-pages") {
+      const n = Number(requireValue(a, i));
+      if (!Number.isInteger(n) || n <= 0) {
+        process.stderr.write("Error: --max-pages must be a positive integer.\n");
+        process.exit(64);
+      }
+      parsed.maxPages = n;
+      i++;
+    } else if (a === "--timeout-ms") {
+      const n = Number(requireValue(a, i));
+      if (!Number.isFinite(n) || n <= 0) {
+        process.stderr.write("Error: --timeout-ms must be a positive number.\n");
+        process.exit(64);
+      }
+      parsed.timeoutMs = n;
+      i++;
+    } else if (a.startsWith("-")) {
+      process.stderr.write(`Error: Unknown flag "${a}". Run \`soupdiff --help\` for supported flags.\n`);
+      process.exit(64);
+    } else {
+      parsed.positional.push(a);
+    }
+  }
+  return parsed;
+}
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
-
-  if (args.includes("--mcp")) {
-    await runMcpStdioServer();
-    return;
-  }
-
-  if (args.length === 0 || args.includes("-h") || args.includes("--help")) {
+  if (args.length === 0) {
     process.stdout.write(USAGE);
     process.exit(0);
   }
 
-  const jsonMode = args.includes("--json");
-  const failOnHigh = args.includes("--fail-on-high");
-  const suppressMargins = !args.includes("--no-margins");
-  const includeCoverSheet = !args.includes("--no-cover");
+  const cli = parseCliArgs(args);
 
-  let outPdfPath: string | undefined;
-  const positional: string[] = [];
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i]!;
-    if (a === "--out") {
-      outPdfPath = args[++i];
-      if (!outPdfPath) {
-        process.stderr.write("Error: --out requires a target PDF file path.\n");
-        process.exit(2);
-      }
-    } else if (!a.startsWith("-")) {
-      positional.push(a);
+  if (cli.help) {
+    process.stdout.write(USAGE);
+    process.exit(0);
+  }
+
+  if (cli.mcp) {
+    await runMcpStdioServer({ allowDirs: cli.allowDirs });
+    return;
+  }
+
+  if (cli.positional.length !== 2) {
+    process.stderr.write(
+      "Error: provide exactly two paths (<v1> <v2> or <dirA/> <dirB/>), or pass --mcp.\n",
+    );
+    process.exit(64);
+  }
+
+  let policy: ComparisonPolicy | undefined;
+  if (cli.policyPath) {
+    try {
+      policy = JSON.parse(await readFile(resolve(cli.policyPath), "utf8")) as ComparisonPolicy;
+    } catch (err) {
+      process.stderr.write(
+        `Error loading policy file: ${err instanceof Error ? err.message : String(err)}\n`,
+      );
+      process.exit(64);
     }
   }
 
-  if (positional.length !== 2) {
-    process.stderr.write("Error: provide exactly two PDF paths (<v1.pdf> <v2.pdf>), or pass --mcp.\n");
-    process.exit(2);
+  let reviewSidecar: ReviewSidecarFile | undefined;
+  if (cli.reviewPath) {
+    try {
+      reviewSidecar = JSON.parse(
+        await readFile(resolve(cli.reviewPath), "utf8"),
+      ) as ReviewSidecarFile;
+    } catch (err) {
+      process.stderr.write(
+        `Error loading review sidecar: ${err instanceof Error ? err.message : String(err)}\n`,
+      );
+      process.exit(64);
+    }
   }
 
-  const [fileA, fileB] = positional as [string, string];
+  const [pathA, pathB] = cli.positional as [string, string];
+  const resolvedA = resolve(pathA);
+  const resolvedB = resolve(pathB);
 
-  let bufA: Buffer;
-  let bufB: Buffer;
+  let statA;
+  let statB;
   try {
-    [bufA, bufB] = await Promise.all([readFile(resolve(fileA)), readFile(resolve(fileB))]);
+    [statA, statB] = await Promise.all([stat(resolvedA), stat(resolvedB)]);
   } catch (err) {
-    process.stderr.write(`Error reading PDF file: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.stderr.write(
+      `Error accessing path: ${err instanceof Error ? err.message : String(err)}\n`,
+    );
     process.exit(2);
   }
 
-  const bytesB = new Uint8Array(bufB);
-  const report = await comparePdfs(new Uint8Array(bufA), bytesB, {
-    suppressMargins,
-  });
+  const compareOpts = {
+    suppressMargins: cli.suppressMargins,
+    policy,
+    passwords:
+      cli.passwordA || cli.passwordB
+        ? { a: cli.passwordA, b: cli.passwordB }
+        : undefined,
+    limits:
+      cli.maxPages !== undefined || cli.timeoutMs !== undefined
+        ? { maxPages: cli.maxPages, timeoutMs: cli.timeoutMs }
+        : undefined,
+  };
 
-  if (outPdfPath && report.status === "OK") {
+  // Batch directory comparison mode
+  if (statA.isDirectory() && statB.isDirectory()) {
+    const [filesA, filesB] = await Promise.all([
+      walkSupportedFiles(resolvedA),
+      walkSupportedFiles(resolvedB),
+    ]);
+    const allRels = [...new Set([...filesA.keys(), ...filesB.keys()])].sort();
+
+    const addedFiles: string[] = [];
+    const removedFiles: string[] = [];
+    const pairedResults: Array<{ file: string; report: PdfRedlineReport }> = [];
+    const erroredFiles: Array<{ file: string; error: string }> = [];
+    const csvRows: string[] = [CSV_HEADER];
+
+    if (cli.outDirPath) {
+      await mkdir(resolve(cli.outDirPath), { recursive: true });
+    }
+
+    for (const rel of allRels) {
+      const fA = filesA.get(rel);
+      const fB = filesB.get(rel);
+      if (!fA && fB) {
+        addedFiles.push(rel);
+        continue;
+      }
+      if (fA && !fB) {
+        removedFiles.push(rel);
+        continue;
+      }
+      if (!fA || !fB) continue;
+
+      try {
+        const [bufA, bufB] = await Promise.all([readFile(fA), readFile(fB)]);
+        const bytesB = new Uint8Array(bufB);
+        const report = await comparePdfs(new Uint8Array(bufA), bytesB, compareOpts);
+        pairedResults.push({ file: rel, report });
+        csvRows.push(...findingsToCsvRows(rel, report));
+
+        if (cli.outDirPath && report.findings.length > 0 && (report.status === "OK" || report.status === "PARTIAL") && report.formatB === "pdf") {
+          const redlineBytes = await exportRedlinePdf(bytesB, report, {
+            includeCoverSheet: cli.includeCoverSheet,
+            fileNameA: basename(fA),
+            fileNameB: basename(fB),
+          });
+          const outFile = join(resolve(cli.outDirPath), rel.replace(/\.pdf$/i, ".redline.pdf"));
+          await mkdir(resolve(outFile, ".."), { recursive: true });
+          await writeFile(outFile, redlineBytes);
+        }
+      } catch (err) {
+        erroredFiles.push({
+          file: rel,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    const batchPayload = {
+      schemaVersion: "1.0",
+      mode: "batch",
+      dirA: resolvedA,
+      dirB: resolvedB,
+      summary: {
+        pairedCount: pairedResults.length,
+        addedCount: addedFiles.length,
+        removedCount: removedFiles.length,
+        erroredCount: erroredFiles.length,
+        partialOrUnreadableCount: pairedResults.filter((r) => r.report.status !== "OK").length,
+        totalFindings: pairedResults.reduce((s, r) => s + r.report.findings.length, 0),
+        totalHighRisk: pairedResults.reduce((s, r) => s + r.report.summary.highRiskChanges, 0),
+      },
+      addedFiles,
+      removedFiles,
+      erroredFiles,
+      results: pairedResults,
+    };
+
+    if (cli.csvOutPath) {
+      await writeFile(resolve(cli.csvOutPath), `${csvRows.join("\n")}\n`, "utf8");
+    }
+    if (cli.jsonOutPath) {
+      await writeFile(resolve(cli.jsonOutPath), `${JSON.stringify(batchPayload, null, 2)}\n`, "utf8");
+    } else if (cli.jsonMode) {
+      process.stdout.write(`${JSON.stringify(batchPayload, null, 2)}\n`);
+    } else {
+      process.stdout.write(
+        `Batch comparison: ${batchPayload.summary.pairedCount} paired | ${addedFiles.length} added | ${removedFiles.length} removed | ${batchPayload.summary.totalFindings} findings (${batchPayload.summary.totalHighRisk} HIGH)\n`,
+      );
+      for (const r of pairedResults) {
+        process.stdout.write(
+          `  ${r.file}: ${r.report.status} (${r.report.findings.length} findings, ${r.report.summary.highRiskChanges} HIGH)\n`,
+        );
+      }
+    }
+
+    if (batchPayload.summary.erroredCount > 0 || batchPayload.summary.partialOrUnreadableCount > 0) {
+      process.exit(2);
+    }
+    if (cli.failOnHigh) {
+      process.exit(batchPayload.summary.totalHighRisk > 0 ? 1 : 0);
+    }
+    process.exit(
+      batchPayload.summary.totalFindings > 0 || addedFiles.length > 0 || removedFiles.length > 0
+        ? 1
+        : 0,
+    );
+  }
+
+  if (statA.isDirectory() !== statB.isDirectory()) {
+    process.stderr.write("Error: both inputs must be files or both must be directories.\n");
+    process.exit(64);
+  }
+
+  // Single-pair comparison mode
+  const [bufA, bufB] = await Promise.all([readFile(resolvedA), readFile(resolvedB)]);
+  const bytesB = new Uint8Array(bufB);
+  const report = await comparePdfs(new Uint8Array(bufA), bytesB, compareOpts);
+
+  if (cli.outPdfPath && (report.status === "OK" || report.status === "PARTIAL") && report.formatB === "pdf") {
     const redlineBytes = await exportRedlinePdf(bytesB, report, {
-      includeCoverSheet,
-      fileNameA: basename(fileA),
-      fileNameB: basename(fileB),
+      includeCoverSheet: cli.includeCoverSheet,
+      fileNameA: basename(pathA),
+      fileNameB: basename(pathB),
+      reviewState: reviewSidecar?.reviews,
     });
-    await writeFile(resolve(outPdfPath), redlineBytes);
-    if (!jsonMode) {
-      process.stderr.write(`Wrote annotated redline PDF -> ${resolve(outPdfPath)}\n`);
+    await writeFile(resolve(cli.outPdfPath), redlineBytes);
+    if (!cli.jsonMode) {
+      process.stderr.write(`Wrote annotated redline PDF -> ${resolve(cli.outPdfPath)}\n`);
     }
   }
 
-  if (jsonMode) {
+  if (cli.csvOutPath) {
+    const rows = [CSV_HEADER, ...findingsToCsvRows(basename(pathB), report)];
+    await writeFile(resolve(cli.csvOutPath), `${rows.join("\n")}\n`, "utf8");
+  }
+
+  if (cli.jsonOutPath) {
+    await writeFile(resolve(cli.jsonOutPath), `${JSON.stringify(report, null, 2)}\n`, "utf8");
+  } else if (cli.jsonMode) {
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
   } else {
-    process.stdout.write(`${formatTerminalReport(report, fileA, fileB)}\n`);
+    process.stdout.write(`${formatTerminalReport(report, pathA, pathB)}\n`);
   }
 
-  if (report.status === "UNREADABLE") {
+  if (report.status !== "OK") {
     process.exit(2);
   }
-  if (failOnHigh) {
+  if (cli.failOnHigh) {
     process.exit(report.summary.highRiskChanges > 0 ? 1 : 0);
   }
   process.exit(report.findings.length > 0 ? 1 : 0);

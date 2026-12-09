@@ -1,26 +1,136 @@
-import { readFile, writeFile } from "node:fs/promises";
-import { basename, resolve } from "node:path";
+import { readFile, realpath, writeFile } from "node:fs/promises";
+import { basename, dirname, resolve, sep } from "node:path";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
-import { comparePdfs, exportRedlinePdf } from "@algosoup/soupdiff";
+import {
+  comparePdfs,
+  exportRedlinePdf,
+  sha256Hex,
+  SOUPDIFF_VERSION,
+  type PdfRedlineReport,
+  type RedlineFinding,
+} from "@algosoup/soupdiff";
 import { z } from "zod";
+
+export interface McpServerOptions {
+  /** Optional list of allowed root directories; when non-empty, all reads and writes are confined inside them. */
+  allowDirs?: string[];
+}
+
+interface CachedReportEntry {
+  reportId: string;
+  report: PdfRedlineReport;
+  pathA: string;
+  pathB: string;
+  bytesB: Uint8Array;
+  createdAt: number;
+}
+
+const MAX_CACHED_REPORTS = 16;
+const CACHE_TTL_MS = 15 * 60 * 1000;
 
 const CompareArgsSchema = z.object({
   pathA: z.string().min(1, "pathA is required"),
   pathB: z.string().min(1, "pathB is required"),
   severityFilter: z.enum(["ALL", "HIGH", "MEDIUM"]).optional().default("ALL"),
   suppressMargins: z.boolean().optional().default(true),
+  includeGeometry: z.boolean().optional().default(false),
+  limit: z.number().int().min(1).max(200).optional().default(25),
   outputPdfPath: z.string().optional(),
+  includeCoverSheet: z.boolean().optional().default(true),
+  maxPages: z.number().int().positive().optional(),
+  timeoutMs: z.number().positive().optional(),
+});
+
+const GetFindingsArgsSchema = z.object({
+  reportId: z.string().min(1),
+  severity: z.enum(["ALL", "HIGH", "MEDIUM", "LOW"]).optional().default("ALL"),
+  location: z.string().optional(),
+  page: z.number().int().min(1).optional(),
+  cursor: z.number().int().min(0).optional().default(0),
+  limit: z.number().int().min(1).max(100).optional().default(25),
+  includeGeometry: z.boolean().optional().default(false),
+});
+
+const ExportRedlineArgsSchema = z.object({
+  reportId: z.string().min(1),
+  outputPdfPath: z.string().min(1),
   includeCoverSheet: z.boolean().optional().default(true),
 });
 
-export function createSoupDiffMcpServer(): Server {
+async function resolveConfinedPath(
+  targetPath: string,
+  allowDirs: string[],
+  forWrite: boolean,
+): Promise<string> {
+  const abs = resolve(targetPath);
+  if (allowDirs.length === 0) {
+    return abs;
+  }
+  const canonicalAllowRoots = await Promise.all(
+    allowDirs.map(async (d) => {
+      try {
+        return await realpath(resolve(d));
+      } catch {
+        return resolve(d);
+      }
+    }),
+  );
+
+  let canonicalTarget: string;
+  if (forWrite) {
+    // Target file may not exist yet; canonicalise its parent directory to prevent symlink escapes.
+    const parentReal = await realpath(dirname(abs)).catch(() => dirname(abs));
+    canonicalTarget = resolve(parentReal, basename(abs));
+  } else {
+    canonicalTarget = await realpath(abs);
+  }
+
+  const permitted = canonicalAllowRoots.some(
+    (root) => canonicalTarget === root || canonicalTarget.startsWith(`${root}${sep}`),
+  );
+  if (!permitted) {
+    throw new Error(
+      `Path "${targetPath}" is outside configured --allow-dir roots. Refusing ${forWrite ? "write" : "read"}.`,
+    );
+  }
+  return canonicalTarget;
+}
+
+function projectFinding(f: RedlineFinding, includeGeometry: boolean): Partial<RedlineFinding> {
+  if (includeGeometry) return f;
+  const { boxesA: _a, boxesB: _b, anchorA: _aa, anchorB: _ab, ...compact } = f;
+  return {
+    ...compact,
+    pagesA: [...new Set(f.boxesA.map((b) => b.page))],
+    pagesB: [...new Set(f.boxesB.map((b) => b.page))],
+  } as Partial<RedlineFinding>;
+}
+
+export function createSoupDiffMcpServer(options: McpServerOptions = {}): Server {
+  const allowDirs = options.allowDirs ?? [];
+  const reportCache = new Map<string, CachedReportEntry>();
+
+  const pruneCache = () => {
+    const now = Date.now();
+    for (const [id, entry] of reportCache.entries()) {
+      if (now - entry.createdAt > CACHE_TTL_MS) {
+        reportCache.delete(id);
+      }
+    }
+    while (reportCache.size > MAX_CACHED_REPORTS) {
+      const oldest = reportCache.keys().next().value;
+      if (oldest) reportCache.delete(oldest);
+      else break;
+    }
+  };
+
   const server = new Server(
-    { name: "soupdiff", version: "0.1.0" },
+    { name: "soupdiff", version: SOUPDIFF_VERSION },
     { capabilities: { tools: {} } },
   );
 
@@ -29,87 +139,217 @@ export function createSoupDiffMcpServer(): Server {
       {
         name: "compare_pdfs",
         description:
-          "Compare two local PDF files (v1 vs v2) with reflow-aware cross-page layout alignment, 2D table matching, moved-clause detection, and HIGH numeric/modal risk escalation. Runs 100% locally with zero bytes uploaded.",
+          "Compare two local documents (v1 vs v2), cache a reportId handle, and return compact summary, per-page coverage status, and top findings (geometry omitted by default to protect agent context windows). Use get_findings for pagination.",
         inputSchema: {
           type: "object",
           properties: {
-            pathA: {
-              type: "string",
-              description: "Absolute or workspace-relative path to baseline PDF (v1).",
-            },
-            pathB: {
-              type: "string",
-              description: "Absolute or workspace-relative path to revised PDF (v2).",
-            },
-            severityFilter: {
-              type: "string",
-              enum: ["ALL", "HIGH", "MEDIUM"],
-              description: "Optional filter to return only HIGH or MEDIUM+ findings.",
-            },
-            suppressMargins: {
+            pathA: { type: "string", description: "Baseline document path (v1)." },
+            pathB: { type: "string", description: "Revised document path (v2)." },
+            severityFilter: { type: "string", enum: ["ALL", "HIGH", "MEDIUM"] },
+            suppressMargins: { type: "boolean" },
+            includeGeometry: {
               type: "boolean",
-              description: "Suppress repeating headers/footers/page numbers (default true).",
+              description: "Include raw PDF bounding-box polygons (default false).",
             },
-            outputPdfPath: {
-              type: "string",
-              description: "Optional local file path to write an annotated Redline PDF binary.",
+            limit: {
+              type: "integer",
+              description: "Max findings returned in initial response (default 25, max 200).",
             },
-            includeCoverSheet: {
-              type: "boolean",
-              description: "Include Page 1 executive summary cover sheet when writing outputPdfPath (default true).",
-            },
+            outputPdfPath: { type: "string" },
+            includeCoverSheet: { type: "boolean" },
+            maxPages: { type: "integer" },
+            timeoutMs: { type: "number" },
           },
           required: ["pathA", "pathB"],
+        },
+      },
+      {
+        name: "get_findings",
+        description:
+          "Paginated, filterable retrieval of findings from a cached comparison handle (reportId).",
+        inputSchema: {
+          type: "object",
+          properties: {
+            reportId: { type: "string", description: "Handle returned by compare_pdfs." },
+            severity: { type: "string", enum: ["ALL", "HIGH", "MEDIUM", "LOW"] },
+            location: { type: "string" },
+            page: { type: "integer" },
+            cursor: { type: "integer", description: "Zero-based offset (default 0)." },
+            limit: { type: "integer", description: "Page size (default 25, max 100)." },
+            includeGeometry: { type: "boolean" },
+          },
+          required: ["reportId"],
+        },
+      },
+      {
+        name: "export_redline_pdf",
+        description:
+          "Export an annotated Unicode Redline PDF from a cached reportId into an allowed local output path.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            reportId: { type: "string" },
+            outputPdfPath: { type: "string" },
+            includeCoverSheet: { type: "boolean" },
+          },
+          required: ["reportId", "outputPdfPath"],
         },
       },
     ],
   }));
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
-    if (request.params.name !== "compare_pdfs") {
-      return {
-        isError: true,
-        content: [{ type: "text", text: `Unknown tool: ${request.params.name}` }],
-      };
-    }
+    const tool = request.params.name;
 
-    const parsed = CompareArgsSchema.safeParse(request.params.arguments);
-    if (!parsed.success) {
-      return {
-        isError: true,
-        content: [{ type: "text", text: `Invalid arguments: ${parsed.error.message}` }],
-      };
-    }
-
-    const { pathA, pathB, severityFilter, suppressMargins, outputPdfPath, includeCoverSheet } =
-      parsed.data;
-    try {
-      const [bufA, bufB] = await Promise.all([
-        readFile(resolve(pathA)),
-        readFile(resolve(pathB)),
-      ]);
-      const bytesB = new Uint8Array(bufB);
-      const report = await comparePdfs(new Uint8Array(bufA), bytesB, {
+    if (tool === "compare_pdfs") {
+      const parsed = CompareArgsSchema.safeParse(request.params.arguments);
+      if (!parsed.success) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: `Invalid arguments: ${parsed.error.message}` }],
+        };
+      }
+      const {
+        pathA,
+        pathB,
+        severityFilter,
         suppressMargins,
-      });
+        includeGeometry,
+        limit,
+        outputPdfPath,
+        includeCoverSheet,
+        maxPages,
+        timeoutMs,
+      } = parsed.data;
 
-      let exportedRedlinePdfPath: string | undefined;
-      if (outputPdfPath && report.status === "OK") {
-        const redlineBytes = await exportRedlinePdf(bytesB, report, {
-          includeCoverSheet,
-          fileNameA: basename(pathA),
-          fileNameB: basename(pathB),
+      try {
+        const safePathA = await resolveConfinedPath(pathA, allowDirs, false);
+        const safePathB = await resolveConfinedPath(pathB, allowDirs, false);
+        const [bufA, bufB] = await Promise.all([readFile(safePathA), readFile(safePathB)]);
+        const bytesB = new Uint8Array(bufB);
+        const report = await comparePdfs(new Uint8Array(bufA), bytesB, {
+          suppressMargins,
+          limits:
+            maxPages !== undefined || timeoutMs !== undefined
+              ? { maxPages, timeoutMs }
+              : undefined,
         });
-        exportedRedlinePdfPath = resolve(outputPdfPath);
-        await writeFile(exportedRedlinePdfPath, redlineBytes);
+
+        pruneCache();
+        const reportId = `rpt_${sha256Hex(`${report.docAHash}:${report.docBHash}:${Date.now()}`).slice(0, 12)}`;
+        reportCache.set(reportId, {
+          reportId,
+          report,
+          pathA: safePathA,
+          pathB: safePathB,
+          bytesB,
+          createdAt: Date.now(),
+        });
+
+        let exportedRedlinePdfPath: string | undefined;
+        if (outputPdfPath && (report.status === "OK" || report.status === "PARTIAL")) {
+          const safeOut = await resolveConfinedPath(outputPdfPath, allowDirs, true);
+          const redlineBytes = await exportRedlinePdf(bytesB, report, {
+            includeCoverSheet,
+            fileNameA: basename(safePathA),
+            fileNameB: basename(safePathB),
+          });
+          await writeFile(safeOut, redlineBytes);
+          exportedRedlinePdfPath = safeOut;
+        }
+
+        const filtered =
+          severityFilter === "HIGH"
+            ? report.findings.filter((f) => f.severity === "HIGH")
+            : severityFilter === "MEDIUM"
+              ? report.findings.filter((f) => f.severity !== "LOW")
+              : report.findings;
+
+        const slice = filtered.slice(0, limit).map((f) => projectFinding(f, includeGeometry));
+
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                {
+                  reportId,
+                  schemaVersion: report.schemaVersion,
+                  engine: report.engine,
+                  docAHash: report.docAHash,
+                  docBHash: report.docBHash,
+                  formatA: report.formatA,
+                  formatB: report.formatB,
+                  status: report.status,
+                  readabilityIssues: report.readabilityIssues,
+                  summary: report.summary,
+                  totalMatchingFindings: filtered.length,
+                  hasMore: filtered.length > limit,
+                  nextCursor: filtered.length > limit ? limit : null,
+                  findings: slice,
+                  ...(exportedRedlinePdfPath ? { exportedRedlinePdfPath } : {}),
+                },
+                null,
+                2,
+              ),
+            },
+          ],
+        };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `Failed to compare documents: ${err instanceof Error ? err.message : String(err)}`,
+            },
+          ],
+        };
+      }
+    }
+
+    if (tool === "get_findings") {
+      const parsed = GetFindingsArgsSchema.safeParse(request.params.arguments);
+      if (!parsed.success) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: `Invalid arguments: ${parsed.error.message}` }],
+        };
+      }
+      pruneCache();
+      const entry = reportCache.get(parsed.data.reportId);
+      if (!entry) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: `Unknown or expired reportId: ${parsed.data.reportId}` }],
+        };
       }
 
-      const filteredFindings =
-        severityFilter === "HIGH"
-          ? report.findings.filter((f) => f.severity === "HIGH")
-          : severityFilter === "MEDIUM"
-            ? report.findings.filter((f) => f.severity !== "LOW")
-            : report.findings;
+      let items = entry.report.findings;
+      if (parsed.data.severity !== "ALL") {
+        items = items.filter((f) => f.severity === parsed.data.severity);
+      }
+      if (parsed.data.location) {
+        items = items.filter((f) => f.location === parsed.data.location);
+      }
+      if (parsed.data.page !== undefined) {
+        const targetPage = parsed.data.page;
+        items = items.filter(
+          (f) =>
+            f.boxesB.some((b) => b.page === targetPage) ||
+            f.boxesA.some((b) => b.page === targetPage) ||
+            f.anchorB?.page === targetPage ||
+            f.anchorA?.page === targetPage,
+        );
+      }
+
+      const slice = items
+        .slice(parsed.data.cursor, parsed.data.cursor + parsed.data.limit)
+        .map((f) => projectFinding(f, parsed.data.includeGeometry));
+      const nextCursor =
+        parsed.data.cursor + slice.length < items.length
+          ? parsed.data.cursor + slice.length
+          : null;
 
       return {
         content: [
@@ -117,9 +357,13 @@ export function createSoupDiffMcpServer(): Server {
             type: "text",
             text: JSON.stringify(
               {
-                ...report,
-                findings: filteredFindings,
-                ...(exportedRedlinePdfPath ? { exportedRedlinePdfPath } : {}),
+                reportId: entry.reportId,
+                status: entry.report.status,
+                totalMatchingFindings: items.length,
+                cursor: parsed.data.cursor,
+                nextCursor,
+                hasMore: nextCursor !== null,
+                findings: slice,
               },
               null,
               2,
@@ -127,24 +371,83 @@ export function createSoupDiffMcpServer(): Server {
           },
         ],
       };
-    } catch (err) {
-      return {
-        isError: true,
-        content: [
-          {
-            type: "text",
-            text: `Failed to compare PDFs: ${err instanceof Error ? err.message : String(err)}`,
-          },
-        ],
-      };
     }
+
+    if (tool === "export_redline_pdf") {
+      const parsed = ExportRedlineArgsSchema.safeParse(request.params.arguments);
+      if (!parsed.success) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: `Invalid arguments: ${parsed.error.message}` }],
+        };
+      }
+      pruneCache();
+      const entry = reportCache.get(parsed.data.reportId);
+      if (!entry) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: `Unknown or expired reportId: ${parsed.data.reportId}` }],
+        };
+      }
+      if (entry.report.status !== "OK" && entry.report.status !== "PARTIAL") {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `Cannot export Redline PDF when report status is ${entry.report.status}.`,
+            },
+          ],
+        };
+      }
+      try {
+        const safeOut = await resolveConfinedPath(parsed.data.outputPdfPath, allowDirs, true);
+        const redlineBytes = await exportRedlinePdf(entry.bytesB, entry.report, {
+          includeCoverSheet: parsed.data.includeCoverSheet,
+          fileNameA: basename(entry.pathA),
+          fileNameB: basename(entry.pathB),
+        });
+        await writeFile(safeOut, redlineBytes);
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                {
+                  reportId: entry.reportId,
+                  exportedRedlinePdfPath: safeOut,
+                  bytesWritten: redlineBytes.byteLength,
+                },
+                null,
+                2,
+              ),
+            },
+          ],
+        };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `Failed to export Redline PDF: ${err instanceof Error ? err.message : String(err)}`,
+            },
+          ],
+        };
+      }
+    }
+
+    return {
+      isError: true,
+      content: [{ type: "text", text: `Unknown tool: ${tool}` }],
+    };
   });
 
   return server;
 }
 
-export async function runMcpStdioServer(): Promise<void> {
-  const server = createSoupDiffMcpServer();
+export async function runMcpStdioServer(options: McpServerOptions = {}): Promise<void> {
+  const server = createSoupDiffMcpServer(options);
   const transport = new StdioServerTransport();
   await server.connect(transport);
 }
