@@ -1,8 +1,14 @@
 {
   "schemaVersion": "1.0",
-  "generatedAt": "2026-12-09T21:11:36.034Z",
+  "generatedAt": "2026-12-09T21:40:00.944Z",
   "libreOfficeAvailable": true,
-  "peakRssMb": 809,
+  "rivalVersions": {
+    "pymupdf": "2.2",
+    "pdf-diff": "0.9.3",
+    "pdftotext": "26.12.0",
+    "diff-pdf": "homebrew"
+  },
+  "peakRssMb": 708,
   "aggregate": {
     "docsEvaluated": 12,
     "tp": 17,
@@ -24,6 +30,218 @@
     "boxChecked": 0,
     "boxMatched": 0
   },
+  "headToHead": {
+    "soupdiff": {
+      "engine": "soupdiff v1.0",
+      "tp": 16,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1,
+      "recall": 1,
+      "f1": 1,
+      "falseCleanDocs": 0,
+      "scannedGuardPassed": true,
+      "totalMs": 113
+    },
+    "pdftotext": {
+      "engine": "pdftotext 26.12.0 + difflib",
+      "tp": 10,
+      "fp": 42,
+      "fn": 6,
+      "precision": 0.19230769230769232,
+      "recall": 0.625,
+      "f1": 0.29411764705882354,
+      "falseCleanDocs": 1,
+      "scannedGuardPassed": false,
+      "totalMs": 599
+    },
+    "pymupdf": {
+      "engine": "PyMuPDF 2.2 + difflib",
+      "tp": 10,
+      "fp": 42,
+      "fn": 6,
+      "precision": 0.19230769230769232,
+      "recall": 0.625,
+      "f1": 0.29411764705882354,
+      "falseCleanDocs": 1,
+      "scannedGuardPassed": false,
+      "totalMs": 732
+    },
+    "joshPdfDiff": {
+      "engine": "JoshData/pdf-diff 0.9.3",
+      "tp": 8,
+      "fp": 61,
+      "fn": 8,
+      "precision": 0.11594202898550725,
+      "recall": 0.5,
+      "f1": 0.18823529411764708,
+      "falseCleanDocs": 1,
+      "scannedGuardPassed": false,
+      "totalMs": 376
+    },
+    "vslavikDiffPdf": {
+      "engine": "vslavik/diff-pdf (pixel)",
+      "tp": 0,
+      "fp": 0,
+      "fn": 0,
+      "precision": 0,
+      "recall": 0,
+      "f1": 0,
+      "falseCleanDocs": 0,
+      "scannedGuardPassed": false,
+      "totalMs": 3303,
+      "vslavikRedPages": 16
+    }
+  },
+  "redlineBenchHoldout": [
+    {
+      "scenario": "redlinebench-s1",
+      "v1Sha256": "62e7ad6db9634249",
+      "v2Sha256": "11913b376d916647",
+      "pagesA": 24,
+      "pagesB": 21,
+      "attorneyEditedParagraphs": 167,
+      "attorneyAnchorsTotal": 266,
+      "soupdiff": {
+        "status": "OK",
+        "durationMs": 495,
+        "findings": 331,
+        "highRisk": 65,
+        "marginsSuppressed": 45,
+        "anchorsMatched": 265,
+        "anchorRecall": 0.9962406015037594
+      },
+      "rivals": {
+        "pdftotext": {
+          "available": true,
+          "durationMs": 405,
+          "hunks": 290,
+          "anchorsMatched": 266,
+          "anchorRecall": 1
+        },
+        "pymupdf": {
+          "available": true,
+          "durationMs": 635,
+          "hunks": 290,
+          "anchorsMatched": 266,
+          "anchorRecall": 1
+        },
+        "joshPdfDiff": {
+          "available": true,
+          "durationMs": 3692,
+          "hunks": 235,
+          "anchorsMatched": 266,
+          "anchorRecall": 1
+        },
+        "vslavikDiffPdf": {
+          "available": true,
+          "durationMs": 3661,
+          "hunks": 0,
+          "anchorsMatched": 0,
+          "anchorRecall": 0,
+          "diffOutputPages": 24
+        }
+      }
+    },
+    {
+      "scenario": "redlinebench-s2",
+      "v1Sha256": "45fe12f77d26660f",
+      "v2Sha256": "e1f87321d77f6796",
+      "pagesA": 13,
+      "pagesB": 27,
+      "attorneyEditedParagraphs": 161,
+      "attorneyAnchorsTotal": 493,
+      "soupdiff": {
+        "status": "OK",
+        "durationMs": 246,
+        "findings": 170,
+        "highRisk": 45,
+        "marginsSuppressed": 0,
+        "anchorsMatched": 490,
+        "anchorRecall": 0.9939148073022313
+      },
+      "rivals": {
+        "pdftotext": {
+          "available": true,
+          "durationMs": 149,
+          "hunks": 86,
+          "anchorsMatched": 491,
+          "anchorRecall": 0.9959432048681541
+        },
+        "pymupdf": {
+          "available": true,
+          "durationMs": 276,
+          "hunks": 86,
+          "anchorsMatched": 491,
+          "anchorRecall": 0.9959432048681541
+        },
+        "joshPdfDiff": {
+          "available": true,
+          "durationMs": 2717,
+          "hunks": 95,
+          "anchorsMatched": 491,
+          "anchorRecall": 0.9959432048681541
+        },
+        "vslavikDiffPdf": {
+          "available": true,
+          "durationMs": 3539,
+          "hunks": 0,
+          "anchorsMatched": 0,
+          "anchorRecall": 0,
+          "diffOutputPages": 27
+        }
+      }
+    },
+    {
+      "scenario": "redlinebench-s3",
+      "v1Sha256": "8c206a6538feb821",
+      "v2Sha256": "dfe255c85b57c9df",
+      "pagesA": 24,
+      "pagesB": 23,
+      "attorneyEditedParagraphs": 29,
+      "attorneyAnchorsTotal": 54,
+      "soupdiff": {
+        "status": "OK",
+        "durationMs": 224,
+        "findings": 48,
+        "highRisk": 18,
+        "marginsSuppressed": 45,
+        "anchorsMatched": 53,
+        "anchorRecall": 0.9814814814814815
+      },
+      "rivals": {
+        "pdftotext": {
+          "available": true,
+          "durationMs": 631,
+          "hunks": 89,
+          "anchorsMatched": 54,
+          "anchorRecall": 1
+        },
+        "pymupdf": {
+          "available": true,
+          "durationMs": 897,
+          "hunks": 89,
+          "anchorsMatched": 54,
+          "anchorRecall": 1
+        },
+        "joshPdfDiff": {
+          "available": true,
+          "durationMs": 509,
+          "hunks": 58,
+          "anchorsMatched": 54,
+          "anchorRecall": 1
+        },
+        "vslavikDiffPdf": {
+          "available": true,
+          "durationMs": 3967,
+          "hunks": 0,
+          "anchorsMatched": 0,
+          "anchorRecall": 0,
+          "diffOutputPages": 24
+        }
+      }
+    }
+  ],
   "dedupCheck": {
     "originalSlides": 5,
     "finalSlides": 3,
@@ -38,8 +256,8 @@
       "file": "ietf-rfc9114.pdf",
       "pages": 57,
       "sha256": "ecc538dc3d8e9cb3",
-      "medianMs": 356,
-      "p95Ms": 370,
+      "medianMs": 344,
+      "p95Ms": 352,
       "findings": 0,
       "status": "OK"
     },
@@ -48,8 +266,8 @@
       "file": "bitcoin-whitepaper.pdf",
       "pages": 9,
       "sha256": "b1674191a88ec5cd",
-      "medianMs": 60,
-      "p95Ms": 64,
+      "medianMs": 58,
+      "p95Ms": 61,
       "findings": 0,
       "status": "OK"
     },
@@ -59,7 +277,7 @@
       "pages": 6,
       "sha256": "2d420cbb4123dcf1",
       "medianMs": 54,
-      "p95Ms": 57,
+      "p95Ms": 56,
       "findings": 0,
       "status": "OK"
     },
@@ -68,8 +286,8 @@
       "file": "arxiv-1706.03762-v1.pdf",
       "pages": 15,
       "sha256": "0a9bff1be3575cf9",
-      "medianMs": 477,
-      "p95Ms": 501,
+      "medianMs": 500,
+      "p95Ms": 503,
       "findings": 0,
       "status": "OK"
     }
@@ -82,9 +300,60 @@
     "pagesB": 16,
     "findings": 191,
     "highRisk": 73,
-    "coldMs": 548,
-    "warmMedianMs": 551,
-    "warmP95Ms": 565
+    "coldMs": 547,
+    "warmMedianMs": 555,
+    "warmP95Ms": 581
+  },
+  "scaleBench": {
+    "points": [
+      {
+        "pagesA": 100,
+        "pagesB": 100,
+        "bytesA": 80601,
+        "bytesB": 80718,
+        "coldMs": 85,
+        "warmMedianMs": 75,
+        "rssMb": 790,
+        "status": "OK",
+        "findings": 4,
+        "highRisk": 3,
+        "marginsSuppressed": 400,
+        "buriedEditsRecovered": 4,
+        "buriedEditsTotal": 4
+      },
+      {
+        "pagesA": 500,
+        "pagesB": 500,
+        "bytesA": 401212,
+        "bytesB": 401355,
+        "coldMs": 438,
+        "warmMedianMs": 381,
+        "rssMb": 825,
+        "status": "OK",
+        "findings": 4,
+        "highRisk": 3,
+        "marginsSuppressed": 2000,
+        "buriedEditsRecovered": 4,
+        "buriedEditsTotal": 4
+      },
+      {
+        "pagesA": 1000,
+        "pagesB": 1000,
+        "bytesA": 803103,
+        "bytesB": 803274,
+        "coldMs": 862,
+        "warmMedianMs": 865,
+        "rssMb": 707,
+        "status": "OK",
+        "findings": 4,
+        "highRisk": 3,
+        "marginsSuppressed": 4000,
+        "buriedEditsRecovered": 4,
+        "buriedEditsTotal": 4
+      }
+    ],
+    "budgetGateMs": 28,
+    "budgetGateStatus": "BUDGET_EXCEEDED"
   },
   "perDoc": [
     {
@@ -157,7 +426,7 @@
       "extra": []
     },
     {
-      "docId": "track2-identity-ietf-rfc9114.pdf",
+      "docId": "track3-identity-ietf-rfc9114.pdf",
       "expectedStatus": "OK",
       "actualStatus": "OK",
       "statusCorrect": true,
@@ -180,7 +449,7 @@
       "extra": []
     },
     {
-      "docId": "track2-identity-bitcoin-whitepaper.pdf",
+      "docId": "track3-identity-bitcoin-whitepaper.pdf",
       "expectedStatus": "OK",
       "actualStatus": "OK",
       "statusCorrect": true,
@@ -203,7 +472,7 @@
       "extra": []
     },
     {
-      "docId": "track2-identity-irs-fw9.pdf",
+      "docId": "track3-identity-irs-fw9.pdf",
       "expectedStatus": "OK",
       "actualStatus": "OK",
       "statusCorrect": true,
@@ -226,7 +495,7 @@
       "extra": []
     },
     {
-      "docId": "track2-identity-arxiv-1706.03762-v1.pdf",
+      "docId": "track3-identity-arxiv-1706.03762-v1.pdf",
       "expectedStatus": "OK",
       "actualStatus": "OK",
       "statusCorrect": true,
@@ -249,7 +518,7 @@
       "extra": []
     },
     {
-      "docId": "track3-minority-scanned-annex",
+      "docId": "track1-guard-minority-scanned-annex",
       "expectedStatus": "PARTIAL",
       "actualStatus": "PARTIAL",
       "statusCorrect": true,
@@ -272,7 +541,7 @@
       "extra": []
     },
     {
-      "docId": "track3-empty-ocr",
+      "docId": "track1-guard-empty-ocr",
       "expectedStatus": "UNREADABLE",
       "actualStatus": "UNREADABLE",
       "statusCorrect": true,
@@ -295,7 +564,7 @@
       "extra": []
     },
     {
-      "docId": "track3-inserted-5m-clause",
+      "docId": "track1-inserted-5m-clause",
       "expectedStatus": "OK",
       "actualStatus": "OK",
       "statusCorrect": true,
@@ -318,7 +587,7 @@
       "extra": []
     },
     {
-      "docId": "track3-repeated-margin-cap",
+      "docId": "track1-repeated-margin-cap",
       "expectedStatus": "OK",
       "actualStatus": "OK",
       "statusCorrect": true,
@@ -341,7 +610,7 @@
       "extra": []
     },
     {
-      "docId": "track4-pptx-diff",
+      "docId": "track1-pptx-diff",
       "expectedStatus": "OK",
       "actualStatus": "OK",
       "statusCorrect": true,

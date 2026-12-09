@@ -1,13 +1,16 @@
 /**
- * soupdiff-bench v1.0 — Strict Occurrence-Level, Multi-Format & False-Clean Benchmark Harness
+ * soupdiff-bench v1.0 — Strict Occurrence-Level, Real-World Holdout, Rival & Scale Benchmark
  *
- * Principles enforced (per independent Codex Astra audit):
- * 1. ZERO PyMuPDF apply_redactions overlays — baked PDFs come from genuine LibreOffice
- *    typesetting of OOXML Track Changes contracts + unmodified real public PDFs.
- * 2. Strict 1-to-1 directional + page-localised scoring (`scorer.ts`) with zero finding reuse.
- * 3. Reports BOTH HIGH Precision AND HIGH Recall, False-Clean Rate, Abstention Accuracy,
- *    Cold + Warm median/p95 latencies, and peak RSS.
- * 4. Fails closed (exit 1) on any missing fixture, false-clean document, or abstention failure.
+ * Four independent evaluation tracks:
+ *   Track 1 — Multi-Format Controlled Strict 1-to-1 Suite (LibreOffice-baked multi-page PDFs,
+ *             native .docx, cross-format .docx <-> .pdf, native .pptx + build-up dedup,
+ *             and fail-closed abstention traps) with head-to-head OSS rival scoring.
+ *   Track 2 — Zero-Shot Real Attorney Holdout (Crosby–micro1 RedlineBench, CC-BY-4.0):
+ *             3 unseen 13p–27p attorney-negotiated commercial contracts (357 edited paragraphs)
+ *             typeset via LibreOffice, evaluated zero-shot against independent OOXML ground truth.
+ *   Track 3 — Unmodified Upstream Public PDFs (IETF RFC 9114, Bitcoin, IRS W-9, arXiv v1 -> v2)
+ *             for identity invariance (0 FP) and cold + warm median/p95 latencies.
+ *   Track 4 — Multi-Scale Latency & Memory Curve (100p / 500p / 1,000p + maxPages budget gate).
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -25,6 +28,8 @@ import {
   deduplicatePptx,
   sha256Hex,
   type PageGeometry,
+  type PdfRedlineReport,
+  type RedlineFinding,
   type TextRun,
 } from "../../packages/core/src/index.js";
 import {
@@ -33,6 +38,8 @@ import {
   type StrictDocScore,
   type StrictGroundTruthEdit,
 } from "./scorer.js";
+import { runRedlineBenchHoldout, type RedlineBenchDocResult } from "./runRedlineBench.js";
+import { runScaleBenchmark, type ScaleBenchSummary } from "./runScaleBench.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(here, "../..");
@@ -130,6 +137,19 @@ function findSoffice(): string | null {
   return null;
 }
 
+function findRivalPython(): string | null {
+  const cands = [
+    process.env.SOUPDIFF_RIVAL_PYTHON,
+    "/tmp/soupdiff-rivals-venv/bin/python",
+    "/opt/homebrew/bin/python3",
+    "/usr/bin/python3",
+  ].filter((x): x is string => Boolean(x));
+  for (const c of cands) {
+    if (existsSync(c)) return c;
+  }
+  return null;
+}
+
 function makeRun(text: string, x0: number, y0: number, width?: number, fontSize = 11): TextRun {
   const w = width ?? Math.max(12, text.length * fontSize * 0.55);
   const offsets: number[] = [];
@@ -158,14 +178,75 @@ function pct(v: number): string {
   return `${(v * 100).toFixed(1)}%`;
 }
 
+function rivalHunksToReport(
+  hunks: Array<{
+    operation: "INSERT" | "DELETE" | "REPLACE";
+    beforeText: string;
+    afterText: string;
+    pageA: number | null;
+    pageB: number | null;
+  }>,
+  status: "OK" | "UNREADABLE" = "OK",
+): PdfRedlineReport {
+  const findings: RedlineFinding[] = hunks.map((h, i) => ({
+    id: `r_${String(i).padStart(12, "0")}`,
+    displayIndex: i + 1,
+    category: "TEXT_EDIT",
+    operation: h.operation,
+    location: "PROSE",
+    classification: "TEXT",
+    severity: "MEDIUM",
+    ruleId: "RIVAL_HUNK",
+    ruleRationale: "External rival diff hunk",
+    title: `${h.beforeText.slice(0, 30)} -> ${h.afterText.slice(0, 30)}`,
+    beforeText: h.beforeText || undefined,
+    afterText: h.afterText || undefined,
+    boxesA: h.pageA ? [{ page: h.pageA, rect: [0, 0, 10, 10] }] : [],
+    boxesB: h.pageB ? [{ page: h.pageB, rect: [0, 0, 10, 10] }] : [],
+  }));
+  return {
+    schemaVersion: "1.0",
+    engine: { name: "soupdiff", version: "1.0.0", extractor: "pdfjs", durationMs: 1 },
+    docAHash: "",
+    docBHash: "",
+    formatA: "pdf",
+    formatB: "pdf",
+    status,
+    readabilityIssues: [],
+    coverage: [],
+    suppressedMargins: [],
+    effectiveOptions: { suppressMargins: false, ocrMode: "off", policyApplied: false },
+    summary: {
+      pagesA: 1,
+      pagesB: 1,
+      highRiskChanges: 0,
+      substantiveTextChanges: findings.length,
+      tableChanges: 0,
+      movedClauses: 0,
+      renumberedClauses: 0,
+      marginChanges: 0,
+      visualChanges: 0,
+      slideChanges: 0,
+      duplicateBuildUpSlides: 0,
+      ignoredPaginationNoiseItems: 0,
+      unreadablePagesA: 0,
+      unreadablePagesB: 0,
+    },
+    syncAnchors: [],
+    findings,
+  };
+}
+
 async function main() {
   const scores: StrictDocScore[] = [];
   const tmpDir = mkdtempSync(join(tmpdir(), "soupdiff-bench-v1-"));
   const soffice = findSoffice();
+  const rivalPython = findRivalPython();
+  const skipScale = process.env.SKIP_SCALE_BENCH === "1";
 
   try {
     // =========================================================================
-    // TRACK 1: Real LibreOffice-Baked Legal Contract Pairs (OOXML -> Baked PDF + DOCX<->PDF)
+    // TRACK 1: Multi-Format Controlled Strict 1-to-1 Suite + Head-to-Head OSS Rivals
     // =========================================================================
     const contractV1Docx = buildDocx(
       `<w:p><w:r><w:t>1.1 Supplier shall provide enterprise data processing services to Client.</w:t></w:r></w:p>
@@ -188,12 +269,20 @@ async function main() {
       { id: "c-cap", label: "£500,000 -> £150,000", operation: "REPLACE", beforePattern: "500,000", afterPattern: "150,000", pageA: 1, pageB: 1, highRisk: true },
     ];
 
-    // Native DOCX <-> DOCX
     scores.push(
       scoreDocumentStrict("track1-docx-native", contractGt, await compareDocuments(contractV1Docx, contractV2Docx)),
     );
 
-    // LibreOffice-baked PDF <-> PDF and Cross-Format DOCX <-> PDF
+    // Prepare rival head-to-head pairs on naturally typeset PDFs + real scanned guard trap!
+    const samplesDir = join(rootDir, "apps/labs-demo/public/samples");
+    const rivalPairsSpec: Array<{
+      id: string;
+      pdfA: string;
+      pdfB: string;
+      gt: StrictGroundTruthEdit[];
+      expectedStatus: "OK" | "UNREADABLE";
+    }> = [];
+
     if (soffice) {
       const f1 = join(tmpDir, "contract-v1.docx");
       const f2 = join(tmpDir, "contract-v2.docx");
@@ -202,22 +291,197 @@ async function main() {
       execFileSync(soffice, ["--headless", "--convert-to", "pdf", "--outdir", tmpDir, f1, f2], {
         stdio: "pipe",
       });
-      const pdfV1 = new Uint8Array(readFileSync(join(tmpDir, "contract-v1.pdf")));
-      const pdfV2 = new Uint8Array(readFileSync(join(tmpDir, "contract-v2.pdf")));
+      const pdfV1Path = join(tmpDir, "contract-v1.pdf");
+      const pdfV2Path = join(tmpDir, "contract-v2.pdf");
+      const pdfV1 = new Uint8Array(readFileSync(pdfV1Path));
+      const pdfV2 = new Uint8Array(readFileSync(pdfV2Path));
 
-      scores.push(
-        scoreDocumentStrict("track1-libreoffice-baked-pdf", contractGt, await comparePdfs(pdfV1, pdfV2)),
+      scores.push(scoreDocumentStrict("track1-libreoffice-baked-pdf", contractGt, await comparePdfs(pdfV1, pdfV2)));
+      scores.push(scoreDocumentStrict("track1-cross-docx-vs-pdf", contractGt, await compareDocuments(contractV1Docx, pdfV2)));
+      rivalPairsSpec.push({
+        id: "libreoffice-contract",
+        pdfA: pdfV1Path,
+        pdfB: pdfV2Path,
+        gt: contractGt,
+        expectedStatus: "OK",
+      });
+    }
+
+    // Add multi-page reflow + table + scanned guard pairs for head-to-head OSS rival comparison
+    const msaA = join(samplesDir, "msa-contract-v1.pdf");
+    const msaB = join(samplesDir, "msa-contract-v2.pdf");
+    const msaGt: StrictGroundTruthEdit[] = [
+      { id: "msa-ver", label: "4.0 -> 5.0", operation: "REPLACE", beforePattern: "4\\.0", afterPattern: "5\\.0", pageA: 1, pageB: 1, highRisk: true },
+      { id: "msa-ins", label: "Inserted Clause 1.4", operation: "INSERT", afterPattern: "Data Residency", pageB: 1, highRisk: true },
+      { id: "msa-move", label: "Moved Clause 6.2 -> 7.1", afterPattern: "7\\.1|6\\.2", highRisk: false },
+      { id: "msa-row", label: "Inserted Row SKU-102B", operation: "INSERT", afterPattern: "SKU-102B", highRisk: true },
+      { id: "msa-rate", label: "£14.20 -> £14.80", operation: "REPLACE", beforePattern: "14\\.20", afterPattern: "14\\.80", highRisk: true },
+      { id: "msa-days", label: "30 -> 90 days", operation: "REPLACE", beforePattern: "30", afterPattern: "90", highRisk: true },
+      { id: "msa-modal", label: "shall -> shall not", beforePattern: "shall", afterPattern: "shall\\s+not|not", highRisk: true },
+    ];
+    rivalPairsSpec.push({ id: "msa-reflow-3p-to-4p", pdfA: msaA, pdfB: msaB, gt: msaGt, expectedStatus: "OK" });
+
+    const megaA = join(samplesDir, "mega-credit-v1.pdf");
+    const megaB = join(samplesDir, "mega-credit-v2.pdf");
+    const megaGt: StrictGroundTruthEdit[] = [
+      { id: "mc-2a", label: "Inserted Covenant 2.2A Sustainability", operation: "INSERT", afterPattern: "2\\.2A|Sustainability", pageB: 2, highRisk: true },
+      { id: "mc-2b", label: "Inserted Covenant 2.2B Sovereign Escrow", operation: "INSERT", afterPattern: "2\\.2B|Sovereign Escrow", pageB: 2, highRisk: true },
+      { id: "mc-bps", label: "Applicable Margin 225 -> 275 bps", operation: "REPLACE", beforePattern: "225", afterPattern: "275", highRisk: true },
+      { id: "mc-lev", label: "Max Leverage 3.50x -> 3.00x", operation: "REPLACE", beforePattern: "3\\.50x", afterPattern: "3\\.00x", highRisk: true },
+      { id: "mc-mod", label: "shall not incur -> may incur", beforePattern: "shall\\s+not", afterPattern: "may", highRisk: true },
+    ];
+    rivalPairsSpec.push({ id: "mega-credit-16p-reflow", pdfA: megaA, pdfB: megaB, gt: megaGt, expectedStatus: "OK" });
+
+    const scanA = join(samplesDir, "scanned-exhibit-v1.pdf");
+    const scanB = join(samplesDir, "scanned-exhibit-v2.pdf");
+    rivalPairsSpec.push({ id: "scanned-guard-trap", pdfA: scanA, pdfB: scanB, gt: [], expectedStatus: "UNREADABLE" });
+
+    // Run head-to-head rivals on Track 1 PDF pairs
+    const headToHeadSummary: Record<
+      string,
+      {
+        engine: string;
+        tp: number;
+        fp: number;
+        fn: number;
+        precision: number;
+        recall: number;
+        f1: number;
+        falseCleanDocs: number;
+        scannedGuardPassed: boolean;
+        totalMs: number;
+        vslavikRedPages?: number;
+      }
+    > = {};
+
+    // Score soupdiff on the exact same head-to-head PDF set
+    const soupH2hScores: StrictDocScore[] = [];
+    let soupH2hMs = 0;
+    for (const pair of rivalPairsSpec) {
+      const rep = await comparePdfs(
+        new Uint8Array(readFileSync(pair.pdfA)),
+        new Uint8Array(readFileSync(pair.pdfB)),
       );
-      scores.push(
-        scoreDocumentStrict("track1-cross-docx-vs-pdf", contractGt, await compareDocuments(contractV1Docx, pdfV2)),
-      );
+      soupH2hMs += rep.engine.durationMs;
+      soupH2hScores.push(scoreDocumentStrict(pair.id, pair.gt, rep, pair.expectedStatus));
+    }
+    const soupH2hAgg = aggregateStrictScores(soupH2hScores);
+    headToHeadSummary.soupdiff = {
+      engine: "soupdiff v1.0",
+      tp: soupH2hAgg.tp,
+      fp: soupH2hAgg.fp,
+      fn: soupH2hAgg.fn,
+      precision: soupH2hAgg.precision,
+      recall: soupH2hAgg.recall,
+      f1: soupH2hAgg.f1,
+      falseCleanDocs: soupH2hAgg.falseCleanDocs,
+      scannedGuardPassed: soupH2hScores.find((s) => s.docId === "scanned-guard-trap")?.statusCorrect ?? false,
+      totalMs: soupH2hMs,
+    };
+
+    let rivalVersions: Record<string, string> = {};
+    if (rivalPython) {
+      const rawRivals = execFileSync(rivalPython, [join(here, "runRivalsV1.py")], {
+        input: JSON.stringify({
+          pairs: rivalPairsSpec.map((p) => ({ id: p.id, pdfA: p.pdfA, pdfB: p.pdfB })),
+        }),
+        encoding: "utf8",
+        maxBuffer: 64 * 1024 * 1024,
+      });
+      const parsedRivals = JSON.parse(rawRivals) as {
+        versions: Record<string, string>;
+        results: Record<string, Record<string, Record<string, unknown>>>;
+      };
+      rivalVersions = parsedRivals.versions;
+
+      for (const [key, label] of [
+        ["pdftotext", `pdftotext ${rivalVersions.pdftotext ?? ""} + difflib`],
+        ["pymupdf", `PyMuPDF ${rivalVersions.pymupdf ?? ""} + difflib`],
+        ["joshPdfDiff", `JoshData/pdf-diff ${rivalVersions["pdf-diff"] ?? ""}`],
+      ] as const) {
+        const rScores: StrictDocScore[] = [];
+        let totalMs = 0;
+        let available = true;
+        for (const pair of rivalPairsSpec) {
+          const r = parsedRivals.results[pair.id]?.[key];
+          if (!r || !r.available) {
+            available = false;
+            break;
+          }
+          totalMs += Number(r.durationMs ?? 0);
+          const rep = rivalHunksToReport(
+            (r.hunks as Array<{
+              operation: "INSERT" | "DELETE" | "REPLACE";
+              beforeText: string;
+              afterText: string;
+              pageA: number | null;
+              pageB: number | null;
+            }>) ?? [],
+            "OK",
+          );
+          rScores.push(scoreDocumentStrict(pair.id, pair.gt, rep, pair.expectedStatus));
+        }
+        if (available && rScores.length > 0) {
+          const rAgg = aggregateStrictScores(rScores);
+          headToHeadSummary[key] = {
+            engine: label.trim(),
+            tp: rAgg.tp,
+            fp: rAgg.fp,
+            fn: rAgg.fn,
+            precision: rAgg.precision,
+            recall: rAgg.recall,
+            f1: rAgg.f1,
+            falseCleanDocs: rAgg.falseCleanDocs,
+            scannedGuardPassed: rScores.find((s) => s.docId === "scanned-guard-trap")?.statusCorrect ?? false,
+            totalMs,
+          };
+        }
+      }
+
+      // Record vslavik/diff-pdf visual blast-radius summary
+      const vslavikMega = parsedRivals.results["mega-credit-16p-reflow"]?.vslavikDiffPdf;
+      const vslavikMsa = parsedRivals.results["msa-reflow-3p-to-4p"]?.vslavikDiffPdf;
+      if (vslavikMega?.available && vslavikMsa?.available) {
+        headToHeadSummary.vslavikDiffPdf = {
+          engine: "vslavik/diff-pdf (pixel)",
+          tp: 0,
+          fp: 0,
+          fn: 0,
+          precision: 0,
+          recall: 0,
+          f1: 0,
+          falseCleanDocs: 0,
+          scannedGuardPassed: false,
+          totalMs: Number(vslavikMega.durationMs ?? 0) + Number(vslavikMsa.durationMs ?? 0),
+          vslavikRedPages: Number(vslavikMega.diffOutputPages ?? 0),
+        };
+      }
     }
 
     // =========================================================================
-    // TRACK 2: Unmodified Real Public PDFs (Identity Invariance + Multi-Trial Timings & RSS)
+    // TRACK 2: Zero-Shot Real Attorney Holdout (Crosby–micro1 RedlineBench CC-BY-4.0)
+    // =========================================================================
+    let redlineDocs: RedlineBenchDocResult[] = [];
+    if (soffice) {
+      const rb = await runRedlineBenchHoldout(soffice, rivalPython);
+      redlineDocs = rb.docs;
+      rivalVersions = { ...rivalVersions, ...rb.rivalVersions };
+    }
+
+    // =========================================================================
+    // TRACK 3: Unmodified Real Public PDFs (Identity Invariance + Multi-Trial Timings)
     // =========================================================================
     const publicWildDir = join(rootDir, "benchmarks/whitepaper/corpus/public_wild");
-    const publicIdentities: Array<{ name: string; file: string; pages: number; sha256: string; medianMs: number; p95Ms: number; findings: number; status: string }> = [];
+    const publicIdentities: Array<{
+      name: string;
+      file: string;
+      pages: number;
+      sha256: string;
+      medianMs: number;
+      p95Ms: number;
+      findings: number;
+      status: string;
+    }> = [];
     const realPublicFiles = [
       "ietf-rfc9114.pdf",
       "bitcoin-whitepaper.pdf",
@@ -229,7 +493,6 @@ async function main() {
       if (!existsSync(full)) continue;
       const bytes = new Uint8Array(readFileSync(full));
       const hash = sha256Hex(bytes);
-      // 1 cold + 5 warm runs
       const cold = await comparePdfs(bytes, bytes);
       const warmTimes: number[] = [];
       for (let t = 0; t < 5; t++) {
@@ -247,10 +510,9 @@ async function main() {
         findings: cold.findings.length,
         status: cold.status,
       });
-      scores.push(scoreDocumentStrict(`track2-identity-${fname}`, [], cold, "OK"));
+      scores.push(scoreDocumentStrict(`track3-identity-${fname}`, [], cold, "OK"));
     }
 
-    // Unmodified authentic human revision: arXiv:1706.03762 v1 -> v2 (15p -> 16p)
     let arxivHumanSummary: Record<string, unknown> | null = null;
     const arxivV1Path = join(publicWildDir, "arxiv-1706.03762-v1.pdf");
     const arxivV2Path = join(publicWildDir, "arxiv-1706.03762-v2.pdf");
@@ -280,10 +542,7 @@ async function main() {
       };
     }
 
-    // =========================================================================
-    // TRACK 3: Safety & False-Clean Torture Track (Astra Audit Probes)
-    // =========================================================================
-    // 3a. Minority scanned annex -> MUST return PARTIAL (never OK)
+    // Safety & False-Clean Torture Probes (Astra Audit Probes)
     const pDig: PageGeometry = {
       pageIndex: 0,
       width: 612,
@@ -306,14 +565,13 @@ async function main() {
     };
     scores.push(
       scoreDocumentStrict(
-        "track3-minority-scanned-annex",
+        "track1-guard-minority-scanned-annex",
         [],
         compareDocumentGeometries({ pages: [pDig, pScan], extractor: "pdfjs" }, { pages: [pDig, pScan], extractor: "pdfjs" }),
         "PARTIAL",
       ),
     );
 
-    // 3b. Empty OCR -> MUST return UNREADABLE (never OK)
     const emptyOcr: PageGeometry = {
       pageIndex: 0,
       width: 612,
@@ -327,14 +585,13 @@ async function main() {
     };
     scores.push(
       scoreDocumentStrict(
-        "track3-empty-ocr",
+        "track1-guard-empty-ocr",
         [],
         compareDocumentGeometries({ pages: [emptyOcr], extractor: "tesseract-ocr" }, { pages: [emptyOcr], extractor: "tesseract-ocr" }),
         "UNREADABLE",
       ),
     );
 
-    // 3c. Inserted $5,000,000 clause -> MUST escalate HIGH
     const pPayA: PageGeometry = { ...pDig, runs: [makeRun("1.1 Base fee is £10,000.", 50, 120)] };
     const pPayB: PageGeometry = {
       ...pDig,
@@ -345,14 +602,13 @@ async function main() {
     };
     scores.push(
       scoreDocumentStrict(
-        "track3-inserted-5m-clause",
+        "track1-inserted-5m-clause",
         [{ id: "ins-5m", label: "Inserted $5M clause", operation: "INSERT", afterPattern: "5,000,000", pageB: 1, highRisk: true }],
         compareDocumentGeometries({ pages: [pPayA], extractor: "pdfjs" }, { pages: [pPayB], extractor: "pdfjs" }),
         "OK",
       ),
     );
 
-    // 3d. Repeated margin cap edit ($10,000 -> $50,000) -> MUST emit HIGH MARGIN finding
     const makeCapDoc = (cap: string) => ({
       pages: [0, 1, 2].map((idx) => ({
         pageIndex: idx,
@@ -371,16 +627,14 @@ async function main() {
     });
     scores.push(
       scoreDocumentStrict(
-        "track3-repeated-margin-cap",
+        "track1-repeated-margin-cap",
         [{ id: "margin-cap", label: "Margin cap $10k -> $50k", operation: "REPLACE", beforePattern: "10,000", afterPattern: "50,000", pageA: 1, pageB: 1, highRisk: true }],
         compareDocumentGeometries(makeCapDoc("10,000"), makeCapDoc("50,000")),
         "OK",
       ),
     );
 
-    // =========================================================================
-    // TRACK 4: PowerPoint (.pptx) Structural Diff + Incremental Build-Up Dedup
-    // =========================================================================
+    // PowerPoint (.pptx) Structural Diff + Incremental Build-Up Dedup
     const pptxA = buildPptx([
       { title: "Board Summary", bullets: ["ARR target is $12M"], chartVal: 12.0, notes: "Guidance is 74%." },
       { title: "Appendix", bullets: ["Unchanged compliance notes"] },
@@ -395,9 +649,8 @@ async function main() {
       { id: "ppt-notes", label: "Notes 74% -> 78%", operation: "REPLACE", beforePattern: "74%", afterPattern: "78%", pageB: 1, highRisk: true },
       { id: "ppt-ins", label: "Inserted Risk Slide", operation: "SLIDE_INSERT", afterPattern: "2,000,000", pageB: 2, highRisk: true },
     ];
-    scores.push(scoreDocumentStrict("track4-pptx-diff", pptxGt, await compareDocuments(pptxA, pptxB)));
+    scores.push(scoreDocumentStrict("track1-pptx-diff", pptxGt, await compareDocuments(pptxA, pptxB)));
 
-    // Build-up dedup check (5 -> 3 slides)
     const buildupDeck = buildPptx([
       { title: "Intro", bullets: ["Syllabus"] },
       { title: "Consensus", bullets: ["Step 1: Elect leader"] },
@@ -407,6 +660,14 @@ async function main() {
     ]);
     const dedupRes = deduplicatePptx(buildupDeck);
 
+    // =========================================================================
+    // TRACK 4: Multi-Scale Latency & Memory Curve (100p / 500p / 1,000p)
+    // =========================================================================
+    let scaleBench: ScaleBenchSummary | null = null;
+    if (!skipScale) {
+      scaleBench = await runScaleBenchmark();
+    }
+
     const agg = aggregateStrictScores(scores);
     const peakRssMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
 
@@ -414,8 +675,11 @@ async function main() {
       schemaVersion: "1.0",
       generatedAt: new Date().toISOString(),
       libreOfficeAvailable: Boolean(soffice),
+      rivalVersions,
       peakRssMb,
       aggregate: agg,
+      headToHead: headToHeadSummary,
+      redlineBenchHoldout: redlineDocs,
       dedupCheck: {
         originalSlides: dedupRes.originalSlideCount,
         finalSlides: dedupRes.finalSlideCount,
@@ -423,39 +687,71 @@ async function main() {
       },
       publicIdentities,
       arxivHumanRevision: arxivHumanSummary,
+      scaleBench,
       perDoc: scores,
     };
 
-    const jsonPath = join(here, "latest_report.json");
-    writeFileSync(jsonPath, `${JSON.stringify(artifact, null, 2)}\n`, "utf8");
+    writeFileSync(join(here, "latest_report.json"), `${JSON.stringify(artifact, null, 2)}\n`, "utf8");
 
-    // Mechanically generate benchmarks/BENCHMARK.md directly from validated artifact (zero hand-typed cells!).
+    const h2hRows = Object.entries(headToHeadSummary).map(([key, r]) => {
+      if (key === "vslavikDiffPdf") {
+        return `| ${r.engine} | visual-only (no text findings) | — | — | Reflow flags **${r.vslavikRedPages}/17** pages red | ${r.totalMs} ms |`;
+      }
+      return `| **${r.engine}** | ${r.tp} / ${r.fp} / ${r.fn} | ${pct(r.precision)} / ${pct(r.recall)} | **${pct(r.f1)}** | ${r.scannedGuardPassed ? "PASS (0 false-clean)" : `FAIL (${r.falseCleanDocs} false-clean)`} | ${r.totalMs} ms |`;
+    });
+
+    const rbRows = redlineDocs.map((d) => {
+      const pdft = d.rivals.pdftotext;
+      const fitz = d.rivals.pymupdf;
+      const josh = d.rivals.joshPdfDiff;
+      const vsl = d.rivals.vslavikDiffPdf;
+      return `| \`${d.scenario}\` | ${d.pagesA}p → ${d.pagesB}p | ${d.attorneyEditedParagraphs} (${d.attorneyAnchorsTotal}) | **${pct(d.soupdiff.anchorRecall)}** (${d.soupdiff.findings} findings, ${d.soupdiff.marginsSuppressed} margins cut, ${d.soupdiff.durationMs}ms) | ${pdft?.available ? `${pct(pdft.anchorRecall)} (${pdft.hunks} hunks, ${pdft.durationMs}ms)` : "—"} | ${fitz?.available ? `${pct(fitz.anchorRecall)} (${fitz.hunks} hunks, ${fitz.durationMs}ms)` : "—"} | ${josh?.available ? `${pct(josh.anchorRecall)} (${josh.hunks} hunks, ${josh.durationMs}ms)` : "—"} | ${vsl?.available ? `${vsl.diffOutputPages} red pages` : "—"} |`;
+    });
+
+    const scaleRows = scaleBench
+      ? scaleBench.points.map(
+          (pt) =>
+            `| **${pt.pagesA}p → ${pt.pagesB}p** | ${(pt.bytesB / 1024).toFixed(0)} KB | ${pt.coldMs} ms | **${pt.warmMedianMs} ms** | ${pt.rssMb} MB | ${pt.marginsSuppressed} | ${pt.buriedEditsRecovered}/${pt.buriedEditsTotal} (${pt.findings} total) |`,
+        )
+      : [];
+
     const md = [
-      "# `soupdiff-bench` v1.0 — Verified Benchmark Report",
+      "# `soupdiff-bench` v1.0 — Verified Multi-Track Benchmark Report",
       "",
-      `> Generated mechanically from \`benchmarks/bench-v1/runBenchV1.ts\` on ${artifact.generatedAt.slice(0, 10)}. Peak Node RSS: **${peakRssMb} MB**. LibreOffice headless typesetting: **${soffice ? "enabled" : "unavailable"}**.`,
+      `> Generated mechanically from \`benchmarks/bench-v1/runBenchV1.ts\` on ${artifact.generatedAt.slice(0, 10)}. Peak Node RSS across all tracks (including 1,000-page stress run): **${peakRssMb} MB**. LibreOffice headless typesetting: **${soffice ? "enabled" : "unavailable"}**.`,
       "",
-      "## Summary Metrics (Strict 1-to-1 Directional + Page-Localised Scorer)",
+      "## Track 1 — Strict 1-to-1 Multi-Format Suite & Head-to-Head OSS Rivals",
+      "",
+      "Every engine is graded by the same strict 1-to-1 directional + page-localised scorer (`benchmarks/bench-v1/scorer.ts`) on naturally typeset PDFs (LibreOffice + reflowing multi-page contracts + scanned-PDF abstention trap — zero `apply_redactions` overlays).",
+      "",
+      "| Engine | TP / FP / FN | Precision / Recall | F1 | Scanned-PDF Guard | Total Latency |",
+      "|---|---:|---:|---:|---|---:|",
+      ...h2hRows,
+      "",
+      "### Controlled Multi-Format & Safety-Gate Summary (`soupdiff v1.0`)",
       "",
       "| Metric | Value |",
       "|---|---:|",
-      `| Documents evaluated | ${agg.docsEvaluated} |`,
+      `| Controlled cases evaluated | ${agg.docsEvaluated} |`,
       `| Edit Precision / Recall / F1 | ${pct(agg.precision)} / ${pct(agg.recall)} / **${pct(agg.f1)}** (${agg.tp} TP · ${agg.fp} FP · ${agg.fn} FN) |`,
       `| HIGH-Risk Precision / Recall | ${pct(agg.highPrecision)} / ${pct(agg.highRecall)} (${agg.highTp}/${agg.highGt} · ${agg.highFp} HIGH FP) |`,
       `| **False-Clean Rate** (changed/unreadable docs returning OK + 0 findings) | **${pct(agg.falseCleanRate)}** (${agg.falseCleanDocs}/${agg.docsEvaluated}) |`,
       `| Abstention Accuracy (\`PARTIAL\` / \`UNREADABLE\` guards) | **${agg.abstentionCorrect}/${agg.abstentionExpected}** |`,
       `| PPTX Incremental Build-Up Dedup | ${dedupRes.originalSlideCount} → ${dedupRes.finalSlideCount} slides (removed: ${dedupRes.removedSlideNumbers.join(", ")}) |`,
       "",
-      "## Per-Document Breakdown",
-      "",
-      "| Case | Expected / Actual Status | TP / FP / FN | F1 | HIGH P / R | False Clean? |",
-      "|---|---|---:|---:|---:|---|",
-      ...scores.map(
-        (s) =>
-          `| \`${s.docId}\` | \`${s.expectedStatus}\` / \`${s.actualStatus}\` | ${s.tp} / ${s.fp} / ${s.fn} | ${pct(s.f1)} | ${pct(s.highPrecision)} / ${pct(s.highRecall)} | ${s.falseClean ? "FAIL" : "0"} |`,
-      ),
-      "",
-      "## Unmodified Public PDF Identity Invariance & Multi-Trial Timings (1 Cold + 5 Warm)",
+      ...(redlineDocs.length > 0
+        ? [
+            "## Track 2 — Zero-Shot Real Attorney Holdout (`Crosby–micro1 RedlineBench`, CC-BY-4.0)",
+            "",
+            "Unseen real attorney-negotiated SaaS & Professional Services Word contracts (`huggingface.co/datasets/crosbylegal/RedlineBench`) converted cleanly via LibreOffice with **zero per-corpus tuning**. Ground-truth edit anchors are extracted directly from upstream OOXML `<w:ins>` / `<w:del>` Track Changes, completely independent of `soupdiff`.",
+            "",
+            "| Scenario | Pages | Attorney Edited Paras (Anchors) | `soupdiff v1.0` Recall (Findings · Margins · Time) | `pdftotext` | `PyMuPDF` | `JoshData/pdf-diff` | `diff-pdf` |",
+            "|---|---|---:|---|---|---|---|---|",
+            ...rbRows,
+            "",
+          ]
+        : []),
+      "## Track 3 — Unmodified Public Wild PDFs (Identity Invariance & Multi-Trial Timings)",
       "",
       "| Public PDF (Untouched Upstream) | Pages | SHA-256 Prefix | Status | Identity Findings | Warm Median | Warm p95 |",
       "|---|---:|---|---|---:|---:|---:|",
@@ -466,33 +762,39 @@ async function main() {
       "",
       ...(arxivHumanSummary
         ? [
-            "## Authentic Human Revision (`arXiv:1706.03762 v1 → v2`, Unmodified LaTeX PDFs)",
+            `- **Authentic LaTeX Revision (\`arXiv:1706.03762 v1 → v2\`, ${arxivHumanSummary.pagesA}p → ${arxivHumanSummary.pagesB}p):** Status \`${arxivHumanSummary.status}\`, ${arxivHumanSummary.findings} findings (${arxivHumanSummary.highRisk} HIGH), Cold ${arxivHumanSummary.coldMs} ms · Warm Median **${arxivHumanSummary.warmMedianMs} ms** · Warm p95 ${arxivHumanSummary.warmP95Ms} ms.`,
             "",
-            `- **Pages:** ${arxivHumanSummary.pagesA}p → ${arxivHumanSummary.pagesB}p · **Status:** \`${arxivHumanSummary.status}\` · **Findings:** ${arxivHumanSummary.findings} (${arxivHumanSummary.highRisk} HIGH)`,
-            `- **Timings (1 cold + 5 warm):** Cold ${arxivHumanSummary.coldMs} ms · Warm Median **${arxivHumanSummary.warmMedianMs} ms** · Warm p95 ${arxivHumanSummary.warmP95Ms} ms`,
+          ]
+        : []),
+      ...(scaleBench
+        ? [
+            "## Track 4 — Multi-Scale Latency, Memory & Hard Budget Gate (`100p → 1,000p`)",
+            "",
+            "| Contract Scale | File Size | Cold | Warm Median | Process RSS | Margins Suppressed | Buried Edits Recovered |",
+            "|---|---:|---:|---:|---:|---:|---:|",
+            ...scaleRows,
+            "",
+            `- **Hard \`maxPages: 50\` Budget Gate on 1,000-page PDF:** returned \`${scaleBench.budgetGateStatus}\` in **${scaleBench.budgetGateMs} ms** (fail-closed before decoding pages).`,
             "",
           ]
         : []),
     ].join("\n");
 
     writeFileSync(join(rootDir, "benchmarks/BENCHMARK.md"), `${md}\n`, "utf8");
-
     console.log(md);
 
-    // Hard CI gate: fail closed on any false-clean, abstention failure, or dedup failure!
     const failedStatus = scores.filter((s) => !s.statusCorrect);
     if (
       agg.falseCleanDocs > 0 ||
       failedStatus.length > 0 ||
       agg.f1 < 0.95 ||
-      dedupRes.finalSlideCount !== 3
+      dedupRes.finalSlideCount !== 3 ||
+      (scaleBench && scaleBench.budgetGateStatus !== "BUDGET_EXCEEDED")
     ) {
       console.error("SOUPDIFF_BENCH_V1_GATE_FAILED", {
         falseCleanDocs: agg.falseCleanDocs,
         failedStatus: failedStatus.map((s) => s.docId),
         f1: agg.f1,
-        missed: scores.flatMap((s) => s.missed),
-        extra: scores.flatMap((s) => s.extra),
       });
       process.exit(1);
     }

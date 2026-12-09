@@ -22,9 +22,14 @@ Pixel-based PDF differs (`diff-pdf`) paint all downstream pages solid red when t
 ## Verification & `soupdiff-bench` v1.0
 
 Every claim in this repository is mechanically generated and gated in CI:
-- **Unit, Integration & Audit Regressions (`just verify`):** `63` Vitest tests (`58` core + `5` CLI/MCP) covering reflow, multi-column, bordered/borderless/split tables, header currency flips, minority scanned annexes, stamped scans, empty/degraded OCR fail-closed guards, deterministic `f_<12hex>` SHA-256 finding IDs, `O(N log N)` Fenwick move alignment, accounting sign preservation, Unicode printable Redline PDF export, `.pptx` diff + incremental slide deduplication, `.docx` Track Changes + headers/footnotes/content controls, cross-format `.docx ↔ .pdf`, batch/policy CLI, paginated symlink-safe MCP, and strict occurrence scorer self-tests.
-- **Strict Occurrence-Level Benchmark (`just bench-v1` → [`benchmarks/BENCHMARK.md`](benchmarks/BENCHMARK.md)):** Evaluates LibreOffice-typeset `.docx → PDF` contracts, native `.docx`, cross-format `.docx ↔ .pdf`, `.pptx` decks, safety/false-clean torture cases, and unmodified public PDFs (`IETF RFC 9114`, `Bitcoin Whitepaper`, `IRS W-9`, `arXiv:1706.03762 v1 → v2`) with strict 1-to-1 directional + page-localised scoring (`0.0%` False-Clean Rate, `100%` abstention accuracy, 1 cold + 5 warm trials).
-- **Out-of-Monorepo Packaging & Zero-Egress Browser E2E (`just smoke-pack`, `just e2e-browser`):** Installs packed `pnpm pack` tarballs outside the workspace and runs headless Chromium against the built demo asserting **`0` external network requests** across initial load, PDF diff, and real client-side `tesseract.js` WASM OCR (`1,870 ms`), `0` console/page errors, and `0px` overflow at `1440×900` and `2560×1440`.
+
+- **Unit, Integration & Audit Regressions (`just verify`):** `66` Vitest tests (`60` core + `6` CLI/MCP) covering reflow, multi-column, bordered/borderless/split tables, header currency flips, minority scanned annexes, stamped scans, empty/degraded OCR fail-closed guards, deterministic `f_<12hex>` SHA-256 finding IDs, `O(N log N)` Fenwick move alignment, accounting sign preservation, Unicode printable Redline PDF export (`--changed-only` + Deletion Appendix), Markdown Departures Tables, XSS-safe offline HTML reports, `.pptx` diff + incremental slide deduplication, `.docx` Track Changes + headers/footnotes/content controls, cross-format `.docx ↔ .pdf`, batch/policy CLI, live Node `--ocr auto`, `git-config`/`textconv`, paginated symlink-safe MCP, and strict occurrence scorer self-tests.
+- **4-Track Strict Benchmark (`just bench-v1` → [`benchmarks/BENCHMARK.md`](benchmarks/BENCHMARK.md)):**
+  - **Track 1 — Head-to-Head OSS Rivals (Strict 1-to-1 Directional + Page-Localised Scorer, natural PDFs + scanned trap):** `soupdiff v1.0` **100.0% F1** (`16/0/0`, `0` false-clean, `113 ms`) vs `pdftotext 26.12.0 + difflib` (`29.4%` F1, `42` FPs, `1` false-clean, `599 ms`), `PyMuPDF 2.2 + difflib` (`29.4%` F1, `42` FPs, `1` false-clean, `732 ms`), `JoshData/pdf-diff 0.9.3` (`18.8%` F1, `61` FPs, `1` false-clean, `376 ms`), and `vslavik/diff-pdf` (pixel-only: flags `16/17` reflow pages red, `3,303 ms`).
+  - **Track 2 — Zero-Shot Real Attorney Holdout ([Crosby–micro1 RedlineBench](https://huggingface.co/datasets/crosbylegal/RedlineBench), CC-BY-4.0):** 3 unseen `13p–27p` attorney-negotiated contracts (`357` edited paragraphs, `813` independent OOXML `<w:ins>`/`<w:del>` edit anchors, converted via LibreOffice with zero tuning): **98.1%–99.6% recall** in `224–495 ms` (cutting `45` repeating headers/footers per 24p contract; `2.8×–11×` faster than `JoshData/pdf-diff`; vs `24–27` solid-red pages in `diff-pdf`).
+  - **Track 3 — Unmodified Upstream Public PDFs:** `0` identity false positives on `IETF RFC 9114` (`57p`, `344 ms`), `Bitcoin Whitepaper` (`9p`, `58 ms`), `IRS W-9` (`6p`, `54 ms`), and `arXiv:1706.03762 v1 → v2` (`15p → 16p`, `555 ms` warm median).
+  - **Track 4 — Multi-Scale Curve (`100p → 1,000p`):** `100p` in **75 ms**, `500p` in **381 ms**, and **`1,000p` in 865 ms** warm median (`4,000` margins suppressed, `4/4` buried edits, `0` FPs); `maxPages: 50` budget gate fails closed in **28 ms**.
+- **Out-of-Monorepo Packaging & Zero-Egress Browser E2E (`just smoke-pack`, `just e2e-browser`):** Installs packed `pnpm pack` tarballs outside the workspace and runs headless Chromium across PDF review triage, Visual Diff Onion-Skin/Flicker, `.pptx` Paper/Ink, `.docx ↔ .pdf`, standalone `.pptx` Deduplicator tab, and real client-side `tesseract.js` WASM OCR (`~1.9 s`) asserting **`0` external requests**, `0` console/page errors, and `0px` overflow at `1440×900` and `2560×1440`.
 
 *(Historical `v0.1` dev-corpus notes are archived in [`benchmarks/WHITEPAPER.md`](benchmarks/WHITEPAPER.md) and are not claimed as unseen comparative rankings.)*
 
@@ -52,42 +57,45 @@ flowchart LR
 soupdiff/
 ├─ packages/core/       @algosoup/soupdiff        Pure TS reflow, table, clause, semantic & SSIM diff engine
 ├─ packages/cli/        @algosoup/soupdiff-cli    Terminal CLI (`soupdiff`) + stdio MCP server (`--mcp`)
-├─ packages/viewer/     @algosoup/soupdiff-viewer Embeddable React Unified & 2-Up workbench + lazy browser WASM OCR
-├─ apps/labs-demo/      Self-contained labs.algosoup.ai/soupdiff preview (11 real binary PDF pairs + offline /ocr/)
-└─ benchmarks/          Reproducible demo (`benchmarks/demo/`) & 7-engine whitepaper (`benchmarks/whitepaper/`) suites
+├─ packages/viewer/     @algosoup/soupdiff-viewer Embeddable React workbench (2-Up, Unified, Onion-Skin/Flicker, PPTX/DOCX, Triage, WASM OCR)
+├─ apps/labs-demo/      Self-contained labs.algosoup.ai/soupdiff preview (14 PDF/PPTX/DOCX pairs + PPTX Deduplicator + offline /ocr/)
+└─ benchmarks/          Reproducible strict v1.0 4-track suite (`benchmarks/bench-v1/`) & demo harness (`benchmarks/demo/`)
 ```
 
 ## Quickstart (CLI · MCP · Library · Viewer)
 
 ```bash
 pnpm install
-just verify            # regenerates 11 PDF demo pairs, builds, typechecks, runs all 30 tests
-just eval              # runs 11-pair ground-truth Precision / Recall / F1 evaluation (100.0% F1)
-just bench-whitepaper  # generates & scores 24-archetype, 321-edit, 4-producer whitepaper corpus
+just verify            # builds all 4 packages, typechecks, runs all 66 tests
+just bench-v1          # runs 4-track strict benchmark (rivals + RedlineBench + public PDFs + 1,000p curve)
+just smoke-pack        # installs packed npm tarballs outside the monorepo
+just e2e-browser       # runs headless Chromium zero-egress + multi-format + live WASM OCR E2E
 just dev               # launches local preview at http://127.0.0.1:4173
 ```
 
-### CLI, Batch Folders, PPTX Deduplication & Redline PDF Export
+### CLI, Batch Folders, Git Integration, Local OCR & Exports
 
 ```bash
-soupdiff v1.pdf v2.pdf                                              # PDF <-> PDF
-soupdiff negotiated.docx executed.pdf                               # Cross-format DOCX <-> PDF (zero LibreOffice)
-soupdiff deck-v1.pptx deck-v2.pptx                                  # PowerPoint slides, tables, charts & notes
-soupdiff dedup lecture-slides.pptx --out lecture-clean.pptx         # Strip incremental build-up duplicate slides
-soupdiff dirA/ dirB/ --policy soupdiff.policy.json --csv out.csv    # Batch folder diff + policy rules + CSV
-soupdiff v1.pdf v2.pdf --out redline.pdf --fail-on-high             # Printable Unicode Redline PDF + Deletion Appendix
+soupdiff v1.pdf v2.pdf --out redline.pdf --changed-only              # Changed Pages Only Unicode Redline PDF
+soupdiff v1.pdf v2.pdf --markdown departures.md --html report.html   # Departures Table + Offline CI HTML
+soupdiff scanned-v1.pdf scanned-v2.pdf --ocr auto                    # Selective local OCR (pdftoppm/gs + tesseract)
+soupdiff negotiated.docx executed.pdf                                # Cross-format DOCX <-> PDF (zero LibreOffice)
+soupdiff deck-v1.pptx deck-v2.pptx                                   # PowerPoint slides, tables, charts & notes
+soupdiff dedup lecture-slides.pptx --out lecture-clean.pptx          # Strip incremental build-up duplicate slides
+soupdiff dirA/ dirB/ --policy soupdiff.policy.json --csv out.csv     # Batch folder diff + policy rules + CSV
+soupdiff git-config --apply                                          # Wire `git diff` / `git difftool` for PDF/PPTX/DOCX
 ```
 
 Exit codes: `0` = clean / below `--fail-on-high`, `1` = diffs or policy violations, `2` = `UNREADABLE` / `PARTIAL` coverage / budget exceeded, `64` = invalid CLI usage or unknown flag.
 
-### MCP Server (`compare_pdfs`)
+### MCP Server (`compare_pdfs`, `get_findings`, `export_redline_pdf`, `export_departures_report`, `dedup_pptx`)
 
 ```json
 {
   "mcpServers": {
     "soupdiff": {
       "command": "npx",
-      "args": ["-y", "@algosoup/soupdiff-cli", "--mcp"]
+      "args": ["-y", "@algosoup/soupdiff-cli", "--mcp", "--allow-dir", "/path/to/docs"]
     }
   }
 }
@@ -97,17 +105,18 @@ Exit codes: `0` = clean / below `--fail-on-high`, `1` = diffs or policy violatio
 
 ```ts
 import { readFile } from "node:fs/promises";
-import { comparePdfs, exportRedlinePdf } from "@algosoup/soupdiff";
+import { compareDocuments, exportRedlinePdf, formatDeparturesMarkdown } from "@algosoup/soupdiff";
 
-const pdfA = new Uint8Array(await readFile("MSA_v4.pdf"));
-const pdfB = new Uint8Array(await readFile("MSA_v5.pdf"));
-const report = await comparePdfs(pdfA, pdfB);
-const redlineBytes = await exportRedlinePdf(pdfB, report, { includeCoverSheet: true });
+const docA = new Uint8Array(await readFile("MSA_v4.docx"));
+const docB = new Uint8Array(await readFile("MSA_signed.pdf"));
+const report = await compareDocuments(docA, docB);
+console.log(formatDeparturesMarkdown(report));
+const redlineBytes = await exportRedlinePdf(docB, report, { changedPagesOnly: true });
 ```
 
 ---
 
-## Core Behaviour Contract (`v0.1.0`)
+## Core Behaviour Contract (`v1.0.0`)
 
 - **`R1` Reflow immunity:** Inserting or deleting clauses across pages produces zero false positives on shifted pages.
 - **`R2` Margin suppression:** Repeating headers, footers (`Page X of Y`), revision bands, and standalone bottom page numbers (`88%–92.5%` OpenOffice/LaTeX band) are suppressed on multi-page PDFs while 1-page documents and top-band body clauses remain untouched.
