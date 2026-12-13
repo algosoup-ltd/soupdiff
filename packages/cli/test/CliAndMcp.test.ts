@@ -309,7 +309,7 @@ describe("I3 & Wave 2 — CLI Exit Codes, Policy/Batch/CSV, Paginated MCP & Path
 
   it("CLI --version and -V print exact semver version from manifest and exit 0", async () => {
     const manifest = JSON.parse(
-      await readFile(resolve(repoRoot, "packages/cli/package.json"), "utf8"),
+      await readFile(resolve(here, "../package.json"), "utf8"),
     ) as { version: string };
     const longFlag = await runCli(["--version"]);
     expect(longFlag.code).toBe(0);
