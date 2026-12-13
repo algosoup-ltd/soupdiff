@@ -317,9 +317,21 @@ export function SoupDiffWorkbench({
     [syncScroll, effectiveReport, paneAAccess, paneBAccess, bumpRedraw],
   );
 
+  // Press Escape to dismiss any active finding selection / floating callout cleanly.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setSelectedFindingId(null);
+        setHoveredFindingId(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   // Clicking any finding (including pure insertions/deletions!) jump-syncs BOTH panes via boxes or seam anchors.
   const jumpToFinding = useCallback((finding: RedlineFinding) => {
-    setSelectedFindingId(finding.id);
+    setSelectedFindingId((cur) => (cur === finding.id ? null : finding.id));
     const seq = ++jumpSeqRef.current;
     // Pause passive scroll-sync briefly while smooth click-jump aligns shifted pages directly side by side.
     scrollDriverRef.current = { side: "jump", until: performance.now() + 650 };

@@ -573,8 +573,12 @@ export function FindingsSidebar({
                       </span>
                     )}
                   </div>
-                  <span className="sd-mono" style={{ fontSize: "11px", color: "var(--sd-quiet)" }}>
-                    {f.id} · {pageJumpTag(f, report?.formatB === "pptx" || report?.formatA === "pptx")}
+                  <span
+                    className="sd-mono"
+                    style={{ fontSize: "11px", color: "var(--sd-quiet)", whiteSpace: "nowrap", flexShrink: 0 }}
+                  >
+                    <span className="sd-finding-hash">{f.id} · </span>
+                    {pageJumpTag(f, report?.formatB === "pptx" || report?.formatA === "pptx")}
                   </span>
                 </div>
 
@@ -696,6 +700,7 @@ export function FindingsSidebar({
                 {/* Inline Triage Controls on Selected Finding */}
                 {isSelected && onReviewChange && (
                   <div
+                    className="sd-triage-drawer"
                     onClick={(e) => e.stopPropagation()}
                     style={{
                       marginTop: "9px",

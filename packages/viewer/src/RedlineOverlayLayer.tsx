@@ -118,6 +118,15 @@ export function RedlineOverlayLayer({
   const activeId = hoveredFindingId ?? selectedFindingId;
   const activeBoxItem = activeId ? firstBoxByFinding.find((b) => b.finding.id === activeId) : undefined;
 
+  // Group boxes by finding so multi-line clauses get a clean soft highlighter wash + continuous
+  // left accent bar instead of jagged per-line stroked debug rectangles.
+  const boxesByFinding = new Map<string, PageBoxItem[]>();
+  for (const item of pageBoxes) {
+    const arr = boxesByFinding.get(item.finding.id);
+    if (arr) arr.push(item);
+    else boxesByFinding.set(item.finding.id, [item]);
+  }
+
   return (
     <>
       <svg
@@ -130,48 +139,52 @@ export function RedlineOverlayLayer({
           overflow: "visible",
         }}
       >
-        {pageBoxes.map(({ finding, box, isFirstOnPage, key }) => {
-          const isSelected = selectedFindingId === finding.id;
-          const isHovered = hoveredFindingId === finding.id;
+        {Array.from(boxesByFinding.entries()).map(([findingId, items]) => {
+          const finding = items[0]!.finding;
+          const isSelected = selectedFindingId === findingId;
+          const isHovered = hoveredFindingId === findingId;
           const style = findingStrokeFill(finding, side, isSelected, isHovered, unifiedMode);
-          const [x0, y0, x1, y1] = box.rect;
-          const w = Math.max(4, x1 - x0);
-          const h = Math.max(8, y1 - y0);
+          const isMultiLine = items.length > 1;
+          const minX = Math.min(...items.map((it) => it.box.rect[0]));
+          const minY = Math.min(...items.map((it) => it.box.rect[1]));
+          const maxY = Math.max(...items.map((it) => it.box.rect[3]));
+
           return (
             <g
-              key={key}
+              key={findingId}
               style={{ cursor: "pointer" }}
-              onClick={() => onSelectFinding(finding.id)}
-              onMouseEnter={() => onHoverFinding(finding.id)}
+              onClick={() => onSelectFinding(findingId)}
+              onMouseEnter={() => onHoverFinding(findingId)}
               onMouseLeave={() => onHoverFinding(null)}
             >
-              <rect
-                x={x0}
-                y={y0}
-                width={w}
-                height={h}
-                rx={2}
-                fill={style.fill}
-                stroke={style.stroke}
-                strokeWidth={style.strokeWidth}
-              />
-              {unifiedMode && finding.boxesA.length === 0 && (
-                <rect x={Math.max(0, x0 - 2.5)} y={y0} width={2.2} height={h} rx={1} fill="#059669" />
-              )}
-              {!unifiedMode && isSelected && isFirstOnPage && (
-                <g transform={`translate(${Math.max(2, x0)}, ${Math.max(12, y0 - 3)})`}>
-                  <rect x={-1} y={-11} width={34} height={12} rx={2} fill="#0f0f0f" />
-                  <text
-                    x={3}
-                    y={-2.5}
-                    fill="#f7f6f2"
-                    fontSize={7.5}
-                    fontFamily="IBM Plex Mono, monospace"
-                    fontWeight={600}
-                  >
-                    {finding.id}
-                  </text>
-                </g>
+              {items.map(({ box, key }) => {
+                const [x0, y0, x1, y1] = box.rect;
+                const w = Math.max(4, x1 - x0);
+                const h = Math.max(8, y1 - y0);
+                return (
+                  <rect
+                    key={key}
+                    x={x0 - 1}
+                    y={y0 - 0.5}
+                    width={w + 2}
+                    height={h + 1}
+                    rx={isMultiLine ? 2 : 3}
+                    fill={style.fill}
+                    stroke={isMultiLine ? "none" : style.stroke}
+                    strokeWidth={isMultiLine ? 0 : isSelected ? 1.4 : isHovered ? 1.1 : 0.75}
+                  />
+                );
+              })}
+
+              {(isMultiLine || (unifiedMode && finding.boxesA.length === 0)) && (
+                <rect
+                  x={Math.max(2, minX - 5)}
+                  y={minY}
+                  width={isSelected || isHovered ? 2.8 : 2}
+                  height={Math.max(8, maxY - minY)}
+                  rx={1.4}
+                  fill={style.stroke}
+                />
               )}
             </g>
           );
@@ -246,11 +259,11 @@ export function RedlineOverlayLayer({
             const isHigh = finding.severity === "HIGH";
             const isAdded = finding.boxesA.length === 0;
             const isMoved = finding.category === "CLAUSE_MOVED";
-            let yPx = Math.max(4, box.rect[1] * zoom);
-            while (placedRailY.some((py) => Math.abs(py - yPx) < 16)) {
-              yPx += 16;
+            let yPct = Math.max(0.6, (box.rect[1] / pdfHeight) * 100);
+            while (placedRailY.some((py) => Math.abs(py - yPct) < 2.6)) {
+              yPct += 2.6;
             }
-            placedRailY.push(yPx);
+            placedRailY.push(yPct);
 
             const bg = isMoved ? "#4338ca" : isHigh ? "#b45309" : isAdded ? "#047857" : "#1d4ed8";
             const sym = isMoved ? "⇄" : isHigh ? "!" : isAdded ? "+" : "~";
@@ -264,33 +277,43 @@ export function RedlineOverlayLayer({
                 style={{
                   position: "absolute",
                   left: "6px",
-                  top: `${yPx}px`,
+                  top: `${Math.min(96, yPct)}%`,
                   zIndex: isActive ? 22 : 12,
                   pointerEvents: "auto",
-                  padding: "1px 5px",
-                  borderRadius: "3px",
-                  border: "none",
+                  width: "18px",
+                  height: "18px",
+                  padding: 0,
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  borderRadius: "9999px",
+                  border: isActive ? "2px solid #0f0f0f" : "1.5px solid #ffffff",
                   background: bg,
                   color: "#ffffff",
                   fontFamily: "var(--sd-font-mono)",
-                  fontSize: "9.5px",
+                  fontSize: "10px",
                   fontWeight: 600,
-                  lineHeight: 1.35,
+                  lineHeight: 1,
                   cursor: "pointer",
-                  opacity: isActive ? 1 : 0.86,
-                  boxShadow: isActive ? "0 0 0 2px #0f0f0f" : "none",
+                  opacity: isActive ? 1 : 0.9,
+                  boxShadow: isActive
+                    ? "0 2px 8px rgba(15,15,15,0.28)"
+                    : "0 1px 3px rgba(15,15,15,0.18)",
+                  transition: "transform 140ms ease, box-shadow 140ms ease",
+                  transform: isActive ? "scale(1.12)" : "scale(1)",
                 }}
-                title={`${finding.id}: ${finding.title}`}
+                title={finding.title}
+                aria-label={finding.title}
               >
-                {sym} {finding.id.replace("F-00", "").replace("F-0", "")}
+                {sym}
               </button>
             );
           })}
 
           {pageSeams.map(({ finding, anchor }) => {
             const isActive = selectedFindingId === finding.id || hoveredFindingId === finding.id;
-            const leftPct = Math.min(18, Math.max(7, (anchor.x0 / pdfWidth) * 100));
-            const topPx = Math.min(pdfHeight * zoom - 24, anchor.y * zoom + 2);
+            const leftPct = Math.min(18, Math.max(6, (anchor.x0 / pdfWidth) * 100));
+            const topPct = Math.min(95, Math.max(1, (anchor.y / pdfHeight) * 100));
             const delPreview = (finding.beforeText ?? finding.title).replace(/\s+/g, " ").trim();
             return (
               <button
@@ -302,15 +325,15 @@ export function RedlineOverlayLayer({
                 onMouseLeave={() => onHoverFinding(null)}
                 style={{
                   left: `${leftPct}%`,
-                  top: `${topPx}px`,
+                  top: `calc(${topPct}% + 2px)`,
                   whiteSpace: isActive ? "normal" : "nowrap",
                   zIndex: isActive ? 26 : 16,
-                  fontSize: "9.5px",
-                  padding: "1px 7px",
+                  fontSize: "10px",
+                  padding: "2px 8px",
                 }}
                 title={finding.title}
               >
-                <strong>− {finding.id} Removed:</strong>{" "}
+                <strong>− Removed:</strong>{" "}
                 <span style={{ textDecoration: "line-through" }}>
                   {delPreview.slice(0, isActive ? 180 : 62)}
                   {delPreview.length > (isActive ? 180 : 62) ? "…" : ""}
@@ -322,43 +345,70 @@ export function RedlineOverlayLayer({
           {activeBoxItem && (() => {
             const { finding, box } = activeBoxItem;
             const xPct = (box.rect[0] / pdfWidth) * 100;
-            const bottomPx = box.rect[3] * zoom;
-            const cardHeightPx = pdfHeight * zoom;
-            const placeAbove = bottomPx > cardHeightPx - 56;
+            const topPct = (box.rect[1] / pdfHeight) * 100;
+            const bottomPct = (box.rect[3] / pdfHeight) * 100;
+            const placeAbove = bottomPct > 84;
+            const hasDiffTexts = Boolean(finding.beforeText || finding.afterText);
             return (
               <div
                 key={`callout-${finding.id}`}
                 className="sd-unified-callout"
                 onClick={() => onSelectFinding(finding.id)}
                 style={{
-                  left: `${Math.min(50, Math.max(8, xPct))}%`,
-                  top: placeAbove ? `${Math.max(4, box.rect[1] * zoom - 34)}px` : `${bottomPx + 6}px`,
+                  left: `${Math.min(44, Math.max(6, xPct))}%`,
+                  ...(placeAbove
+                    ? { bottom: `calc(${Math.max(0, 100 - topPct)}% + 8px)` }
+                    : { top: `calc(${bottomPct}% + 8px)` }),
                 }}
               >
-                <span className="sd-badge sd-badge-neutral" style={{ padding: "1px 5px", fontSize: "9.5px" }}>
-                  {finding.id}
-                </span>
-                {finding.beforeText && finding.boxesA.length > 0 && (
-                  <span style={{ color: "var(--sd-del)", textDecoration: "line-through" }}>
-                    {finding.beforeText.slice(0, 44)}{finding.beforeText.length > 44 ? "…" : ""}
-                  </span>
-                )}
-                {finding.beforeText && finding.afterText && (
-                  <span style={{ color: "var(--sd-quiet)" }}>→</span>
-                )}
-                {finding.afterText && (
-                  <span
-                    style={{
-                      color:
-                        finding.severity === "HIGH"
-                          ? "var(--sd-high)"
-                          : finding.boxesA.length === 0
-                            ? "var(--sd-add)"
-                            : "var(--sd-edit)",
-                      fontWeight: 600,
-                    }}
-                  >
-                    {finding.afterText.slice(0, 48)}{finding.afterText.length > 48 ? "…" : ""}
+                {hasDiffTexts ? (
+                  <>
+                    {finding.beforeText && finding.boxesA.length > 0 && (
+                      <span
+                        style={{
+                          color: "var(--sd-del)",
+                          background: "var(--sd-del-bg)",
+                          padding: "1px 6px",
+                          borderRadius: "4px",
+                          textDecoration: "line-through",
+                        }}
+                      >
+                        {finding.beforeText.slice(0, 44)}
+                        {finding.beforeText.length > 44 ? "…" : ""}
+                      </span>
+                    )}
+                    {finding.beforeText && finding.afterText && finding.boxesA.length > 0 && (
+                      <span style={{ color: "var(--sd-quiet)" }}>→</span>
+                    )}
+                    {finding.afterText && (
+                      <span
+                        style={{
+                          color:
+                            finding.severity === "HIGH"
+                              ? "var(--sd-high)"
+                              : finding.boxesA.length === 0
+                                ? "var(--sd-add)"
+                                : "var(--sd-edit)",
+                          background:
+                            finding.severity === "HIGH"
+                              ? "var(--sd-high-bg)"
+                              : finding.boxesA.length === 0
+                                ? "var(--sd-add-bg)"
+                                : "var(--sd-edit-bg)",
+                          padding: "1px 6px",
+                          borderRadius: "4px",
+                          fontWeight: 500,
+                        }}
+                      >
+                        {finding.boxesA.length === 0 ? "+ " : ""}
+                        {finding.afterText.slice(0, 64)}
+                        {finding.afterText.length > 64 ? "…" : ""}
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <span style={{ color: "var(--sd-ink)", fontWeight: 500 }}>
+                    {finding.title}
                   </span>
                 )}
               </div>
