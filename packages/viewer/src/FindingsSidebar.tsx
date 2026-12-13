@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -15,6 +15,7 @@ import type {
   RedlineFinding,
   ReviewDecision,
 } from "@algosoup/soupdiff";
+import type { SidebarGeometryAccess } from "./DiffConnectorsOverlay.js";
 
 type FilterKind = "ALL" | "HIGH" | "TABLES" | "MOVED";
 type SortOrder = "DOCUMENT" | "RISK";
@@ -42,6 +43,8 @@ interface FindingsSidebarProps {
   onRunLocalOcr?: () => void;
   ocrError?: string | null;
   footerSlot?: React.ReactNode;
+  geometryRef?: React.Ref<SidebarGeometryAccess>;
+  onSidebarScroll?: () => void;
 }
 
 function categoryBadgeClass(f: RedlineFinding): string {
@@ -124,10 +127,38 @@ export function FindingsSidebar({
   onRunLocalOcr,
   ocrError,
   footerSlot,
+  geometryRef,
+  onSidebarScroll,
 }: FindingsSidebarProps) {
   const [filter, setFilter] = useState<FilterKind>("ALL");
   const [sortOrder, setSortOrder] = useState<SortOrder>("DOCUMENT");
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+
+  useImperativeHandle(
+    geometryRef,
+    () => ({
+      getScrollContainer: () => scrollContainerRef.current,
+      getFindingCard: (findingId: string) => cardRefs.current.get(findingId) ?? null,
+    }),
+    [],
+  );
+
+  // Scroll the matching finding card smoothly into view when a clause is clicked on the PDF.
+  useEffect(() => {
+    if (!selectedFindingId) return;
+    const card = cardRefs.current.get(selectedFindingId);
+    if (card) {
+      card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      onSidebarScroll?.();
+    }
+  }, [selectedFindingId, onSidebarScroll]);
+
+  // Redraw connectors whenever filter/sort changes reorder or hide sidebar cards.
+  useEffect(() => {
+    onSidebarScroll?.();
+  }, [filter, sortOrder, onSidebarScroll]);
 
   // Astra #9: Clear local note drafts whenever the document pair or external review decisions change
   // so stale drafts can never overwrite freshly imported sidecar notes on blur.
@@ -325,7 +356,11 @@ export function FindingsSidebar({
       </div>
 
       {/* Scrollable Findings Feed */}
-      <div style={{ flex: 1, overflowY: "auto", minHeight: 0 }}>
+      <div
+        ref={scrollContainerRef}
+        onScroll={() => onSidebarScroll?.()}
+        style={{ flex: 1, overflowY: "auto", minHeight: 0 }}
+      >
         {isRunning ? (
           <div style={{ padding: "24px 16px" }}>
             <div
@@ -535,6 +570,10 @@ export function FindingsSidebar({
             return (
               <div
                 key={f.id}
+                ref={(node) => {
+                  if (node) cardRefs.current.set(f.id, node);
+                  else cardRefs.current.delete(f.id);
+                }}
                 role="button"
                 tabIndex={0}
                 className="sd-finding-card"
@@ -542,6 +581,7 @@ export function FindingsSidebar({
                 style={isHovered && !isSelected ? { background: "var(--sd-paper-mute)" } : undefined}
                 onClick={() => onSelectFinding(f)}
                 onKeyDown={(e) => {
+                  if (e.target !== e.currentTarget) return;
                   if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();
                     onSelectFinding(f);
@@ -573,8 +613,12 @@ export function FindingsSidebar({
                       </span>
                     )}
                   </div>
-                  <span className="sd-mono" style={{ fontSize: "11px", color: "var(--sd-quiet)" }}>
-                    {f.id} · {pageJumpTag(f, report?.formatB === "pptx" || report?.formatA === "pptx")}
+                  <span
+                    className="sd-mono"
+                    style={{ fontSize: "11px", color: "var(--sd-quiet)", whiteSpace: "nowrap", flexShrink: 0 }}
+                  >
+                    <span className="sd-finding-hash">{f.id} · </span>
+                    {pageJumpTag(f, report?.formatB === "pptx" || report?.formatA === "pptx")}
                   </span>
                 </div>
 
@@ -696,6 +740,7 @@ export function FindingsSidebar({
                 {/* Inline Triage Controls on Selected Finding */}
                 {isSelected && onReviewChange && (
                   <div
+                    className="sd-triage-drawer"
                     onClick={(e) => e.stopPropagation()}
                     style={{
                       marginTop: "9px",

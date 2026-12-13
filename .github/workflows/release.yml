@@ -1,0 +1,51 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install local OCR tools (Poppler + Tesseract)
+        run: sudo apt-get update && sudo apt-get install -y poppler-utils tesseract-ocr
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm generate:samples
+      - run: pnpm build
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: node scripts/smokePackTest.mjs
+      - name: Verify tag matches package versions
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          for pkg in packages/core/package.json packages/cli/package.json packages/viewer/package.json; do
+            PKG_VER="$(node -p "require('./$pkg').version")"
+            if [ "$PKG_VER" != "$TAG_VER" ]; then
+              echo "Version mismatch: tag=$TAG_VER vs $pkg=$PKG_VER" >&2
+              exit 1
+            fi
+          done
+      - name: Publish @algosoup/soupdiff packages to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: pnpm -r --filter "./packages/*" publish --access public --no-git-checks --provenance
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --title "soupdiff $GITHUB_REF_NAME" \
+            --generate-notes

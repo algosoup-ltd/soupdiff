@@ -12,7 +12,9 @@ import {
 import { ComparisonBar } from "./ComparisonBar.js";
 import {
   DiffConnectorsOverlay,
+  SidebarConnectorsOverlay,
   type PaneGeometryAccess,
+  type SidebarGeometryAccess,
 } from "./DiffConnectorsOverlay.js";
 import { DocxStructuredPane } from "./DocxStructuredPane.js";
 import { FindingsSidebar } from "./FindingsSidebar.js";
@@ -36,6 +38,8 @@ export interface SoupDiffWorkbenchProps {
   onReviewChange?: (findingId: string, decision: ReviewDecision | null) => void;
   /** Optional local base URL serving Tesseract worker/WASM/traineddata for 100% offline browser OCR. */
   ocrAssetBaseUrl?: string;
+  /** Initial pane layout mode (`"unified"` single-page or `"side-by-side"` 2-Up). Defaults to responsive width detection. */
+  defaultLayoutMode?: LayoutMode;
   onReplaceFile?: (side: "A" | "B", file: File) => void;
   sidebarFooterSlot?: React.ReactNode;
 }
@@ -100,6 +104,7 @@ export function SoupDiffWorkbench({
   reviewState: controlledReviewState,
   onReviewChange: controlledOnReviewChange,
   ocrAssetBaseUrl,
+  defaultLayoutMode,
   onReplaceFile,
   sidebarFooterSlot,
 }: SoupDiffWorkbenchProps) {
@@ -129,24 +134,29 @@ export function SoupDiffWorkbench({
   const [localReviewState, setLocalReviewState] = useState<Record<string, ReviewDecision>>({});
   const [reviewImportError, setReviewImportError] = useState<string | null>(null);
   const effectiveReviewState = controlledReviewState ?? localReviewState;
-  const [layoutMode, setLayoutMode] = useState<LayoutMode>(() =>
-    typeof window !== "undefined" && window.innerWidth < 1280 ? "unified" : "side-by-side",
-  );
-  const userOverrodeLayoutRef = useRef<boolean>(false);
+  const [layoutMode, setLayoutMode] = useState<LayoutMode>(() => {
+    if (defaultLayoutMode) return defaultLayoutMode;
+    return typeof window !== "undefined" && window.innerWidth < 1280 ? "unified" : "side-by-side";
+  });
+  const userOverrodeLayoutRef = useRef<boolean>(Boolean(defaultLayoutMode));
   const [syncScroll, setSyncScroll] = useState<boolean>(true);
   const [showConnectors, setShowConnectors] = useState<boolean>(true);
-  const [zoom, setZoom] = useState<number>(() =>
-    typeof window !== "undefined" && window.innerWidth < 1280 ? 1.05 : 0.92,
-  );
+  const [zoom, setZoom] = useState<number>(() => {
+    if (defaultLayoutMode === "unified") return 1.18;
+    if (defaultLayoutMode === "side-by-side") return 0.92;
+    return typeof window !== "undefined" && window.innerWidth < 1280 ? 1.05 : 0.92;
+  });
   const [selectedFindingId, setSelectedFindingId] = useState<string | null>(null);
   const [hoveredFindingId, setHoveredFindingId] = useState<string | null>(null);
   const [pixelStats, setPixelStats] = useState<{ redPages: number; totalPages: number } | null>(null);
   const [redrawTick, setRedrawTick] = useState<number>(0);
   const [isExportingPdf, setIsExportingPdf] = useState<boolean>(false);
 
+  const gridRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const paneARef = useRef<PaneGeometryAccess | null>(null);
   const paneBRef = useRef<PaneGeometryAccess | null>(null);
+  const sidebarRef = useRef<SidebarGeometryAccess | null>(null);
 
   // Re-entrancy guard preventing scroll feedback loops between Pane A and Pane B.
   const scrollDriverRef = useRef<{ side: "A" | "B" | "jump"; until: number }>({
@@ -172,6 +182,14 @@ export function SoupDiffWorkbench({
       getScrollContainer: () => paneBRef.current?.getScrollContainer() ?? null,
       getPageCard: (p) => paneBRef.current?.getPageCard(p) ?? null,
       getPagePdfSize: (p) => paneBRef.current?.getPagePdfSize(p) ?? null,
+    }),
+    [],
+  );
+
+  const sidebarAccess = useMemo<SidebarGeometryAccess>(
+    () => ({
+      getScrollContainer: () => sidebarRef.current?.getScrollContainer() ?? null,
+      getFindingCard: (id) => sidebarRef.current?.getFindingCard(id) ?? null,
     }),
     [],
   );
@@ -311,9 +329,21 @@ export function SoupDiffWorkbench({
     [syncScroll, effectiveReport, paneAAccess, paneBAccess, bumpRedraw],
   );
 
+  // Press Escape to dismiss any active finding selection / floating callout cleanly.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setSelectedFindingId(null);
+        setHoveredFindingId(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   // Clicking any finding (including pure insertions/deletions!) jump-syncs BOTH panes via boxes or seam anchors.
   const jumpToFinding = useCallback((finding: RedlineFinding) => {
-    setSelectedFindingId(finding.id);
+    setSelectedFindingId((cur) => (cur === finding.id ? null : finding.id));
     const seq = ++jumpSeqRef.current;
     // Pause passive scroll-sync briefly while smooth click-jump aligns shifted pages directly side by side.
     scrollDriverRef.current = { side: "jump", until: performance.now() + 650 };
@@ -552,7 +582,7 @@ export function SoupDiffWorkbench({
         isExportingPdf={isExportingPdf}
       />
 
-      <div className="sd-workbench-grid">
+      <div ref={gridRef} className="sd-workbench-grid">
         {/* Shared dual-pane, unified PDF, single-canvas Visual Diff, or PowerPoint slide-canvas stage */}
         <div
           ref={stageRef}
@@ -693,6 +723,24 @@ export function SoupDiffWorkbench({
           onRunLocalOcr={handleRunLocalOcr}
           ocrError={ocrError}
           footerSlot={sidebarFooterSlot}
+          geometryRef={sidebarRef}
+          onSidebarScroll={bumpRedraw}
+        />
+
+        <SidebarConnectorsOverlay
+          gridRef={gridRef}
+          pane={paneBAccess}
+          sidebar={sidebarAccess}
+          report={effectiveReport}
+          visible={
+            showConnectors &&
+            viewMode === "reflow" &&
+            liveFormatB === "pdf" &&
+            (layoutMode === "unified" || liveFormatA !== "pdf")
+          }
+          selectedFindingId={selectedFindingId}
+          hoveredFindingId={hoveredFindingId}
+          redrawTick={redrawTick}
         />
       </div>
     </div>

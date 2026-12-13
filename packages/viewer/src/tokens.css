@@ -90,6 +90,7 @@
 
 /* Workbench grid: dual-pane stage (with live Bezier connector overlay) + findings rail */
 .sd-workbench-grid {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) 360px;
   min-height: 0;
@@ -115,20 +116,20 @@
   position: absolute;
   z-index: 25;
   pointer-events: auto;
-  max-width: 340px;
-  padding: 5px 9px;
-  border-radius: 6px;
+  max-width: 360px;
+  padding: 8px 12px;
+  border-radius: 8px;
   border: 1px solid var(--sd-hairline-strong);
   background: var(--sd-surface);
   color: var(--sd-ink);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14);
+  box-shadow: 0 12px 32px -6px rgba(15, 15, 15, 0.2), 0 2px 6px rgba(15, 15, 15, 0.08);
   font-family: var(--sd-font-mono);
   font-size: 11px;
-  line-height: 1.35;
+  line-height: 1.45;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   cursor: pointer;
 }
 
@@ -294,6 +295,8 @@
   font-weight: 600;
   letter-spacing: 0.03em;
   text-transform: uppercase;
+  white-space: nowrap;
+  flex-shrink: 0;
   border: 1px solid transparent;
 }
 

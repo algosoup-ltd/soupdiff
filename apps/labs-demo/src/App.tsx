@@ -27,6 +27,10 @@ const QUICK_PICKS = [
   "signed-deed",
 ];
 
+const BASE = import.meta.env.BASE_URL.endsWith("/")
+  ? import.meta.env.BASE_URL
+  : `${import.meta.env.BASE_URL}/`;
+
 export function App() {
   const [theme, setTheme] = useState<"paper" | "ink">("paper");
   const [activeTab, setActiveTab] = useState<LabsTab>("compare");
@@ -42,7 +46,7 @@ export function App() {
   const [fileNameB, setFileNameB] = useState<string>("msa-contract-v2.pdf");
 
   useEffect(() => {
-    fetch("/samples/manifest.json")
+    fetch(`${BASE}samples/manifest.json`)
       .then((r) => r.json())
       .then((list: SampleManifestEntry[]) => {
         setSamples(list);
@@ -58,8 +62,8 @@ export function App() {
     setFileNameA(entry.fileNameA);
     setFileNameB(entry.fileNameB);
     const [resA, resB] = await Promise.all([
-      fetch(`/samples/${entry.fileNameA}`),
-      fetch(`/samples/${entry.fileNameB}`),
+      fetch(`${BASE}samples/${entry.fileNameA}`),
+      fetch(`${BASE}samples/${entry.fileNameB}`),
     ]);
     const [bufA, bufB] = await Promise.all([resA.arrayBuffer(), resB.arrayBuffer()]);
     setPdfA(new Uint8Array(bufA));
@@ -255,7 +259,7 @@ export function App() {
         fileNameA={fileNameA}
         fileNameB={fileNameB}
         theme={theme}
-        ocrAssetBaseUrl="/ocr"
+        ocrAssetBaseUrl={`${BASE}ocr`}
         onReplaceFile={handleReplaceFile}
         sidebarFooterSlot={
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>

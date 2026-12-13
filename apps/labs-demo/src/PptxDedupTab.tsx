@@ -7,6 +7,10 @@ import {
   type SlideDeckModel,
 } from "@algosoup/soupdiff";
 
+const BASE = import.meta.env.BASE_URL.endsWith("/")
+  ? import.meta.env.BASE_URL
+  : `${import.meta.env.BASE_URL}/`;
+
 export function PptxDedupTab() {
   const [fileName, setFileName] = useState<string>("lecture-buildup-v2.pptx");
   const [deck, setDeck] = useState<SlideDeckModel | null>(null);
@@ -35,7 +39,7 @@ export function PptxDedupTab() {
 
   const loadSampleDeck = useCallback(async () => {
     try {
-      const res = await fetch("/samples/lecture-buildup-v2.pptx");
+      const res = await fetch(`${BASE}samples/lecture-buildup-v2.pptx`);
       const buf = new Uint8Array(await res.arrayBuffer());
       processPptxBytes("lecture-buildup-v2.pptx", buf);
     } catch {

@@ -343,17 +343,23 @@ export function PdfCanvasPane({
     };
   }, [pagesMeta, activePage, zoom, viewMode, docReadyTick, onPixelStats, onLayoutReady]);
 
-  // Smooth jump-sync when a finding is clicked (aligns shifted pages directly beside each other!).
+  // Smooth jump-sync when a finding is clicked (scales dynamically to CSS-fitted page cards).
   useEffect(() => {
     if (!scrollTarget || !scrollContainerRef.current) return;
     const el = pageRefs.current.get(scrollTarget.page);
     if (!el) return;
     const container = scrollContainerRef.current;
+    const cardEl = pageCardRefs.current.get(scrollTarget.page);
+    const meta = pagesMetaRef.current.find((m) => m.pageNum === scrollTarget.page);
+    const actualScale =
+      cardEl && meta && meta.pdfHeight > 0
+        ? cardEl.getBoundingClientRect().height / meta.pdfHeight
+        : zoom;
     const relPageTop =
       el.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
     const targetTop = Math.max(
       0,
-      relPageTop + scrollTarget.yPt * zoom - container.clientHeight * 0.32,
+      relPageTop + scrollTarget.yPt * actualScale - container.clientHeight * 0.28,
     );
     container.scrollTo({ top: targetTop, behavior: "smooth" });
     setActivePage(scrollTarget.page);
@@ -411,21 +417,21 @@ export function PdfCanvasPane({
           </span>
           {unifiedMode && viewMode === "reflow" && (
             <span
-              className="sd-mono"
+              className="sd-mono sd-unified-legend"
               style={{
                 display: "inline-flex",
                 alignItems: "center",
-                gap: "8px",
+                gap: "10px",
                 fontSize: "10.5px",
                 color: "var(--sd-quiet)",
-                marginLeft: "4px",
+                marginLeft: "6px",
               }}
             >
-              <span style={{ color: "var(--sd-add)", fontWeight: 600 }}>● Added</span>
-              <span style={{ color: "var(--sd-edit)", fontWeight: 600 }}>● Edited</span>
-              <span style={{ color: "var(--sd-high)", fontWeight: 600 }}>● HIGH</span>
-              <span style={{ color: "var(--sd-del)", fontWeight: 600 }}>● Removed</span>
-              <span style={{ color: "var(--sd-move)", fontWeight: 600 }}>● Moved</span>
+              <span style={{ color: "var(--sd-add)", fontWeight: 500 }}>● Added</span>
+              <span style={{ color: "var(--sd-edit)", fontWeight: 500 }}>● Edited</span>
+              <span style={{ color: "var(--sd-high)", fontWeight: 500 }}>● High</span>
+              <span style={{ color: "var(--sd-del)", fontWeight: 500 }}>● Removed</span>
+              <span style={{ color: "var(--sd-move)", fontWeight: 500 }}>● Moved</span>
             </span>
           )}
         </div>
