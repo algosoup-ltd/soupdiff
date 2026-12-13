@@ -581,6 +581,7 @@ export function FindingsSidebar({
                 style={isHovered && !isSelected ? { background: "var(--sd-paper-mute)" } : undefined}
                 onClick={() => onSelectFinding(f)}
                 onKeyDown={(e) => {
+                  if (e.target !== e.currentTarget) return;
                   if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();
                     onSelectFinding(f);

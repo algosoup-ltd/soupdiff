@@ -301,12 +301,16 @@ function findingPdfRightEdgePoint(
   gridRect: DOMRect,
 ): { x: number; y: number; visible: boolean } | null {
   if (f.boxesB.length > 0) {
-    const page = f.boxesB[0]!.page;
-    const samePage = f.boxesB.filter((b) => b.page === page);
-    const x1 = Math.max(...samePage.map((b) => b.rect[2]));
-    const y0 = Math.min(...samePage.map((b) => b.rect[1]));
-    const y1 = Math.max(...samePage.map((b) => b.rect[3]));
-    return projectEndpoint(pane, gridRect, page, x1, (y0 + y1) / 2);
+    // Prefer the first currently visible box across all pages so multi-page continuations stay
+    // linked and the endpoint always anchors directly on a real highlight box edge.
+    let firstProjected: { x: number; y: number; visible: boolean } | null = null;
+    for (const b of f.boxesB) {
+      const pt = projectEndpoint(pane, gridRect, b.page, b.rect[2], (b.rect[1] + b.rect[3]) / 2);
+      if (!pt) continue;
+      if (!firstProjected) firstProjected = pt;
+      if (pt.visible) return pt;
+    }
+    return firstProjected;
   }
   if (f.anchorB) {
     return projectEndpoint(pane, gridRect, f.anchorB.page, f.anchorB.x1, f.anchorB.y);

@@ -163,10 +163,13 @@ console.log("PACK_SMOKE_LIB_AND_VIEWER_OK", SOUPDIFF_VERSION, report.findings.le
   }).trim();
   console.log(libOut);
 
+  const expectedCliVersion = JSON.parse(
+    readFileSync(join(consumerDir, "node_modules/@algosoup/soupdiff-cli/package.json"), "utf8"),
+  ).version;
   const binPath = join(consumerDir, "node_modules/.bin/soupdiff");
   const verOut = execFileSync(binPath, ["--version"], { cwd: consumerDir, encoding: "utf8" }).trim();
-  if (verOut !== "1.0.0") {
-    throw new Error(`Expected --version 1.0.0, got ${JSON.stringify(verOut)}`);
+  if (verOut !== expectedCliVersion) {
+    throw new Error(`Expected --version ${expectedCliVersion}, got ${JSON.stringify(verOut)}`);
   }
 
   // Execute packed CLI binary directly (expect exit 1 on changed PDF pair)
