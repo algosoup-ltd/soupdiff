@@ -36,6 +36,8 @@ export interface SoupDiffWorkbenchProps {
   onReviewChange?: (findingId: string, decision: ReviewDecision | null) => void;
   /** Optional local base URL serving Tesseract worker/WASM/traineddata for 100% offline browser OCR. */
   ocrAssetBaseUrl?: string;
+  /** Initial pane layout mode (`"unified"` single-page or `"side-by-side"` 2-Up). Defaults to responsive width detection. */
+  defaultLayoutMode?: LayoutMode;
   onReplaceFile?: (side: "A" | "B", file: File) => void;
   sidebarFooterSlot?: React.ReactNode;
 }
@@ -100,6 +102,7 @@ export function SoupDiffWorkbench({
   reviewState: controlledReviewState,
   onReviewChange: controlledOnReviewChange,
   ocrAssetBaseUrl,
+  defaultLayoutMode,
   onReplaceFile,
   sidebarFooterSlot,
 }: SoupDiffWorkbenchProps) {
@@ -129,15 +132,18 @@ export function SoupDiffWorkbench({
   const [localReviewState, setLocalReviewState] = useState<Record<string, ReviewDecision>>({});
   const [reviewImportError, setReviewImportError] = useState<string | null>(null);
   const effectiveReviewState = controlledReviewState ?? localReviewState;
-  const [layoutMode, setLayoutMode] = useState<LayoutMode>(() =>
-    typeof window !== "undefined" && window.innerWidth < 1280 ? "unified" : "side-by-side",
-  );
-  const userOverrodeLayoutRef = useRef<boolean>(false);
+  const [layoutMode, setLayoutMode] = useState<LayoutMode>(() => {
+    if (defaultLayoutMode) return defaultLayoutMode;
+    return typeof window !== "undefined" && window.innerWidth < 1280 ? "unified" : "side-by-side";
+  });
+  const userOverrodeLayoutRef = useRef<boolean>(Boolean(defaultLayoutMode));
   const [syncScroll, setSyncScroll] = useState<boolean>(true);
   const [showConnectors, setShowConnectors] = useState<boolean>(true);
-  const [zoom, setZoom] = useState<number>(() =>
-    typeof window !== "undefined" && window.innerWidth < 1280 ? 1.05 : 0.92,
-  );
+  const [zoom, setZoom] = useState<number>(() => {
+    if (defaultLayoutMode === "unified") return 1.18;
+    if (defaultLayoutMode === "side-by-side") return 0.92;
+    return typeof window !== "undefined" && window.innerWidth < 1280 ? 1.05 : 0.92;
+  });
   const [selectedFindingId, setSelectedFindingId] = useState<string | null>(null);
   const [hoveredFindingId, setHoveredFindingId] = useState<string | null>(null);
   const [pixelStats, setPixelStats] = useState<{ redPages: number; totalPages: number } | null>(null);
