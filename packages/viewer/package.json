@@ -3,7 +3,13 @@
   "version": "1.0.0",
   "description": "Embeddable zero-upload Unified & Side-by-Side PDF redline workbench for React",
   "license": "Apache-2.0",
-  "homepage": "https://github.com/algosoup-ltd/soupdiff#readme",
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "homepage": "https://www.algosoup.ai/soupdiff",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/algosoup-ltd/soupdiff.git",
@@ -20,7 +26,9 @@
   ],
   "files": [
     "dist",
-    "src/tokens.css"
+    "src/tokens.css",
+    "README.md",
+    "LICENSE"
   ],
   "type": "module",
   "main": "./dist/index.js",

@@ -3,7 +3,13 @@
   "version": "1.0.0",
   "description": "Zero-upload, reflow-aware document redline engine for PDF, PowerPoint (.pptx), Word (.docx), and cross-format .docx <-> .pdf",
   "license": "Apache-2.0",
-  "homepage": "https://github.com/algosoup-ltd/soupdiff#readme",
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "homepage": "https://www.algosoup.ai/soupdiff",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/algosoup-ltd/soupdiff.git",

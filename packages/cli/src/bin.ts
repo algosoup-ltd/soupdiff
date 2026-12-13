@@ -7,6 +7,7 @@ import {
   exportRedlinePdf,
   formatDeparturesMarkdown,
   formatOfflineHtmlReport,
+  SOUPDIFF_VERSION,
   type ComparisonPolicy,
   type PdfRedlineReport,
   type ReviewSidecarFile,
@@ -52,6 +53,7 @@ Options:
   --timeout-ms <ms>     Enforce maximum comparison wall-clock budget in milliseconds
   --mcp                 Start Model Context Protocol stdio server
   --allow-dir <dir>     Confine MCP file reads/writes to allowed root directory (repeatable)
+  -V, --version         Print soupdiff version
   -h, --help            Show this help text
 
 Exit codes:
@@ -120,6 +122,7 @@ async function walkSupportedFiles(rootDir: string): Promise<Map<string, string>>
 interface ParsedCli {
   mcp: boolean;
   help: boolean;
+  version: boolean;
   apply: boolean;
   allowDirs: string[];
   jsonMode: boolean;
@@ -149,6 +152,7 @@ function parseCliArgs(args: string[]): ParsedCli {
   const parsed: ParsedCli = {
     mcp: false,
     help: false,
+    version: false,
     apply: false,
     allowDirs: [],
     jsonMode: false,
@@ -175,6 +179,8 @@ function parseCliArgs(args: string[]): ParsedCli {
     const a = args[i]!;
     if (a === "-h" || a === "--help") {
       parsed.help = true;
+    } else if (a === "-V" || a === "--version") {
+      parsed.version = true;
     } else if (a === "--mcp") {
       parsed.mcp = true;
     } else if (a === "--allow-dir") {
@@ -281,6 +287,11 @@ async function main(): Promise<void> {
 
   if (cli.help) {
     process.stdout.write(USAGE);
+    process.exit(0);
+  }
+
+  if (cli.version) {
+    process.stdout.write(`${SOUPDIFF_VERSION}\n`);
     process.exit(0);
   }
 

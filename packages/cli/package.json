@@ -3,7 +3,13 @@
   "version": "1.0.0",
   "description": "CLI and MCP server for soupdiff reflow-aware PDF comparison",
   "license": "Apache-2.0",
-  "homepage": "https://github.com/algosoup-ltd/soupdiff#readme",
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "homepage": "https://www.algosoup.ai/soupdiff",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/algosoup-ltd/soupdiff.git",
@@ -11,7 +17,7 @@
   },
   "bugs": "https://github.com/algosoup-ltd/soupdiff/issues",
   "keywords": ["pdf", "diff", "cli", "mcp", "redline", "contract"],
-  "files": ["dist"],
+  "files": ["dist", "README.md", "LICENSE"],
   "type": "module",
   "bin": {
     "soupdiff": "./dist/bin.js"

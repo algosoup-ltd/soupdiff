@@ -306,4 +306,14 @@ describe("I3 & Wave 2 — CLI Exit Codes, Policy/Batch/CSV, Paginated MCP & Path
       await rm(dir, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it("CLI --version and -V print exact semver version and exit 0", async () => {
+    const longFlag = await runCli(["--version"]);
+    expect(longFlag.code).toBe(0);
+    expect(longFlag.stdout.trim()).toBe("1.0.0");
+
+    const shortFlag = await runCli(["-V"]);
+    expect(shortFlag.code).toBe(0);
+    expect(shortFlag.stdout.trim()).toBe("1.0.0");
+  });
 });
