@@ -7,6 +7,11 @@ export interface PaneGeometryAccess {
   getPagePdfSize: (pageNum: number) => { width: number; height: number } | null;
 }
 
+export interface SidebarGeometryAccess {
+  getScrollContainer: () => HTMLDivElement | null;
+  getFindingCard: (findingId: string) => HTMLDivElement | null;
+}
+
 interface DiffConnectorsOverlayProps {
   stageRef: React.RefObject<HTMLDivElement | null>;
   paneA: PaneGeometryAccess;
@@ -271,6 +276,214 @@ export function DiffConnectorsOverlay({
                   </text>
                 </g>
               )}
+            </g>
+          );
+        })}
+      </g>
+    </svg>
+  );
+}
+
+interface SidebarConnectorsOverlayProps {
+  gridRef: React.RefObject<HTMLDivElement | null>;
+  pane: PaneGeometryAccess;
+  sidebar: SidebarGeometryAccess;
+  report: PdfRedlineReport | null;
+  visible: boolean;
+  selectedFindingId: string | null;
+  hoveredFindingId: string | null;
+  redrawTick: number;
+}
+
+function findingPdfRightEdgePoint(
+  f: RedlineFinding,
+  pane: PaneGeometryAccess,
+  gridRect: DOMRect,
+): { x: number; y: number; visible: boolean } | null {
+  if (f.boxesB.length > 0) {
+    const page = f.boxesB[0]!.page;
+    const samePage = f.boxesB.filter((b) => b.page === page);
+    const x1 = Math.max(...samePage.map((b) => b.rect[2]));
+    const y0 = Math.min(...samePage.map((b) => b.rect[1]));
+    const y1 = Math.max(...samePage.map((b) => b.rect[3]));
+    return projectEndpoint(pane, gridRect, page, x1, (y0 + y1) / 2);
+  }
+  if (f.anchorB) {
+    return projectEndpoint(pane, gridRect, f.anchorB.page, f.anchorB.x1, f.anchorB.y);
+  }
+  return null;
+}
+
+/**
+ * Live 60fps SVG Bezier connector layer bridging highlighted PDF clauses in Unified mode
+ * directly across the gutter to their matching cards in the Findings sidebar.
+ */
+export function SidebarConnectorsOverlay({
+  gridRef,
+  pane,
+  sidebar,
+  report,
+  visible,
+  selectedFindingId,
+  hoveredFindingId,
+  redrawTick,
+}: SidebarConnectorsOverlayProps) {
+  const [connectors, setConnectors] = useState<ComputedConnector[]>([]);
+  const [clipTop, setClipTop] = useState<number>(38);
+  const [gridSize, setGridSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const [resizeTick, setResizeTick] = useState<number>(0);
+
+  useEffect(() => {
+    const el = gridRef.current;
+    if (!visible || !el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => setResizeTick((t) => t + 1));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [gridRef, visible]);
+
+  useEffect(() => {
+    if (!visible || !report || (report.status !== "OK" && report.status !== "PARTIAL")) {
+      setConnectors([]);
+      return;
+    }
+
+    const rafId = window.requestAnimationFrame(() => {
+      const gridEl = gridRef.current;
+      const sidebarScrollEl = sidebar.getScrollContainer();
+      const paneScrollEl = pane.getScrollContainer();
+      if (!gridEl || !sidebarScrollEl || !paneScrollEl) {
+        setConnectors([]);
+        return;
+      }
+
+      const gridRect = gridEl.getBoundingClientRect();
+      if (gridRect.width <= 0 || gridRect.height <= 0) return;
+
+      const paneScrollRect = paneScrollEl.getBoundingClientRect();
+      const sidebarScrollRect = sidebarScrollEl.getBoundingClientRect();
+      // Skip stacked mobile layout where the sidebar drops below the PDF stage.
+      if (sidebarScrollRect.left <= paneScrollRect.left + paneScrollRect.width * 0.5) {
+        setConnectors([]);
+        return;
+      }
+
+      const topOffset = Math.max(
+        0,
+        Math.min(paneScrollRect.top, sidebarScrollRect.top) - gridRect.top,
+      );
+      setClipTop(topOffset);
+      setGridSize({ w: gridRect.width, h: gridRect.height });
+
+      const activeId = hoveredFindingId ?? selectedFindingId;
+      const next: ComputedConnector[] = [];
+
+      for (const f of report.findings) {
+        const left = findingPdfRightEdgePoint(f, pane, gridRect);
+        const cardEl = sidebar.getFindingCard(f.id);
+        if (!left || !cardEl) continue;
+
+        const cardRect = cardEl.getBoundingClientRect();
+        if (cardRect.width <= 0 || cardRect.height <= 0) continue;
+
+        const cardMidYAbs = cardRect.top + cardRect.height / 2;
+        const rightVisible =
+          cardMidYAbs >= sidebarScrollRect.top + 2 && cardMidYAbs <= sidebarScrollRect.bottom - 2;
+
+        // Only draw lines whose endpoints are both on-screen so curves stay calm and legible.
+        if (!left.visible || !rightVisible) continue;
+
+        const isActive = activeId === f.id;
+        next.push({
+          id: f.id,
+          xL: left.x + 2,
+          yL: left.y,
+          xR: cardRect.left - gridRect.left,
+          yR: cardMidYAbs - gridRect.top,
+          color: connectorColor(f),
+          dashed: f.boxesA.length === 0 || f.boxesB.length === 0,
+          isActive,
+        });
+      }
+
+      next.sort((a, b) => Number(a.isActive) - Number(b.isActive));
+      setConnectors(next);
+    });
+
+    return () => window.cancelAnimationFrame(rafId);
+  }, [gridRef, pane, sidebar, report, visible, selectedFindingId, hoveredFindingId, redrawTick, resizeTick]);
+
+  if (!visible || connectors.length === 0 || gridSize.w <= 0) {
+    return null;
+  }
+
+  const hasActive = Boolean(hoveredFindingId ?? selectedFindingId);
+
+  return (
+    <svg
+      aria-hidden="true"
+      style={{
+        position: "absolute",
+        inset: 0,
+        width: "100%",
+        height: "100%",
+        pointerEvents: "none",
+        zIndex: 20,
+        overflow: "hidden",
+      }}
+    >
+      <defs>
+        <clipPath id="sd-sidebar-connectors-clip">
+          <rect x={0} y={clipTop} width={gridSize.w} height={Math.max(0, gridSize.h - clipTop)} />
+        </clipPath>
+      </defs>
+
+      <g clipPath="url(#sd-sidebar-connectors-clip)">
+        {connectors.map((c) => {
+          const span = Math.max(40, c.xR - c.xL);
+          const dx = Math.max(36, span * 0.45);
+          const d = `M ${c.xL.toFixed(1)} ${c.yL.toFixed(1)} C ${(c.xL + dx).toFixed(1)} ${c.yL.toFixed(1)}, ${(c.xR - dx).toFixed(1)} ${c.yR.toFixed(1)}, ${c.xR.toFixed(1)} ${c.yR.toFixed(1)}`;
+          const opacity = c.isActive ? 0.96 : hasActive ? 0.16 : 0.36;
+
+          return (
+            <g
+              key={c.id}
+              opacity={opacity}
+              style={{ transition: "opacity 160ms ease" }}
+            >
+              {c.isActive && (
+                <path
+                  d={d}
+                  fill="none"
+                  stroke="var(--sd-paper)"
+                  strokeWidth={5.5}
+                  strokeLinecap="round"
+                  opacity={0.82}
+                />
+              )}
+              <path
+                d={d}
+                fill="none"
+                stroke={c.color}
+                strokeWidth={c.isActive ? 2.2 : 1.3}
+                strokeDasharray={c.dashed ? "4 3" : undefined}
+                strokeLinecap="round"
+              />
+              <circle
+                cx={c.xL}
+                cy={c.yL}
+                r={c.isActive ? 3.8 : 2.5}
+                fill={c.color}
+                stroke="var(--sd-surface)"
+                strokeWidth={c.isActive ? 1.5 : 1}
+              />
+              <circle
+                cx={c.xR}
+                cy={c.yR}
+                r={c.isActive ? 3.8 : 2.5}
+                fill={c.color}
+                stroke="var(--sd-surface)"
+                strokeWidth={c.isActive ? 1.5 : 1}
+              />
             </g>
           );
         })}

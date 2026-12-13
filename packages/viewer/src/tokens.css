@@ -90,6 +90,7 @@
 
 /* Workbench grid: dual-pane stage (with live Bezier connector overlay) + findings rail */
 .sd-workbench-grid {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) 360px;
   min-height: 0;
