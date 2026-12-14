@@ -157,12 +157,10 @@ export function applyPolicyFilters(
 
   const out: Omit<RedlineFinding, "id" | "displayIndex">[] = [];
   for (const f of findings) {
-    const hay = `${f.title} ${f.beforeText ?? ""} ${f.afterText ?? ""}`;
-    if (ignoreRes.some((re) => re.test(hay))) {
-      continue;
-    }
-
+    // INVARIANT: Protected regions take precedence over ignorePatterns so a broad ignore
+    // regex can never silently erase an edit intersecting a protected signature/clause zone.
     let updated = f;
+    let inProtectedRegion = false;
     if (policy.protectedRegions?.length) {
       for (const region of policy.protectedRegions) {
         const [rx0, ry0, rx1, ry1] = region.rectNorm;
@@ -176,16 +174,25 @@ export function applyPolicyFilters(
           const by1 = b.rect[3] / Math.max(1, dims.h);
           return bx1 >= rx0 && bx0 <= rx1 && by1 >= ry0 && by0 <= ry1;
         });
-        if (hit && SEVERITY_RANK[region.severity] < SEVERITY_RANK[updated.severity]) {
-          updated = {
-            ...updated,
-            severity: region.severity,
-            ruleId: "POLICY_PROTECTED_REGION",
-            ruleRationale: `Edit intersects protected region${region.label ? ` "${region.label}"` : ""}.`,
-          };
+        if (hit) {
+          inProtectedRegion = true;
+          if (SEVERITY_RANK[region.severity] < SEVERITY_RANK[updated.severity]) {
+            updated = {
+              ...updated,
+              severity: region.severity,
+              ruleId: "POLICY_PROTECTED_REGION",
+              ruleRationale: `Edit intersects protected region${region.label ? ` "${region.label}"` : ""}.`,
+            };
+          }
         }
       }
     }
+
+    const hay = `${updated.title} ${updated.beforeText ?? ""} ${updated.afterText ?? ""}`;
+    if (!inProtectedRegion && ignoreRes.some((re) => re.test(hay))) {
+      continue;
+    }
+
     out.push(updated);
   }
   return out;

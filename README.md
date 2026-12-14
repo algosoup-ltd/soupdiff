@@ -23,12 +23,12 @@ Pixel-based PDF differs (`diff-pdf`) paint all downstream pages solid red when t
 
 Every claim in this repository is mechanically generated and gated in CI:
 
-- **Unit, Integration & Audit Regressions (`just verify`):** `67` Vitest tests (`61` core + `6` CLI/MCP) covering reflow, multi-column, bordered/borderless/split tables, header currency flips, minority scanned annexes, stamped scans, empty/degraded OCR fail-closed guards, OCR visual preservation, deterministic `f_<12hex>` SHA-256 finding IDs, `O(N log N)` Fenwick move alignment, accounting sign preservation, Unicode printable Redline PDF export (object-purged `--changed-only` + PARTIAL-page retention + Deletion Appendix), Markdown Departures Tables, XSS-safe offline HTML reports, `.pptx` diff + diagram-safe incremental slide deduplication, `.docx` Track Changes + headers/footnotes/content controls, cross-format `.docx ↔ .pdf` (including scanned PDF OCR), batch/policy CLI, live Node CropBox `--ocr auto`, media/scan-aware `git-config`/`textconv`, paginated symlink-safe MCP, and strict occurrence scorer self-tests.
-- **4-Track Strict Benchmark (`just bench-v1` → [`benchmarks/BENCHMARK.md`](benchmarks/BENCHMARK.md)):**
-  - **Track 1 — Head-to-Head OSS Rivals (Strict 1-to-1 Directional + Page-Localised Scorer, natural PDFs + scanned trap):** `soupdiff v1.0` **100.0% F1** (`16/0/0`, `0` false-clean, `113 ms`) vs `pdftotext 26.12.0 + difflib` (`35.3%` F1, `40` FPs, `1` false-clean, `592 ms`), `PyMuPDF 2.2 + difflib` (`35.3%` F1, `40` FPs, `1` false-clean, `736 ms`), `JoshData/pdf-diff 0.9.3` (`21.2%` F1, `60` FPs, `1` false-clean, `378 ms`), and `vslavik/diff-pdf` (pixel-only: flags `16/17` reflow pages red, `3,221 ms`).
-  - **Track 2 — Zero-Shot Real Attorney Holdout ([Crosby–micro1 RedlineBench](https://huggingface.co/datasets/crosbylegal/RedlineBench), CC-BY-4.0):** 3 unseen `13p–27p` attorney-negotiated contracts (`357` edited paragraphs, `1,334` per-occurrence independent OOXML `<w:ins>`/`<w:del>` anchors scored with side-aware localized matching, converted via LibreOffice with zero tuning): **90.9%–99.2% side-aware recall** in `217–487 ms` (cutting `45` repeating headers/footers per 24p contract; `2.4×–12.1×` faster than `JoshData/pdf-diff`; vs `24–27` solid-red pages in `diff-pdf`).
-  - **Track 3 — Unmodified Upstream Public PDFs:** `0` identity false positives on `IETF RFC 9114` (`57p`, `346 ms`), `Bitcoin Whitepaper` (`9p`, `60 ms`), `IRS W-9` (`6p`, `56 ms`), and `arXiv:1706.03762 v1 → v2` (`15p → 16p`, `576 ms` warm median).
-  - **Track 4 — Multi-Scale Curve (`100p → 1,000p`):** `100p` in **75 ms**, `500p` in **385 ms**, and **`1,000p` in 868 ms** warm median (`4,000` margins suppressed, `4/4` buried edits, `0` FPs, process peak high-water RSS `999 MB`); `maxPages: 50` budget gate fails closed in **26 ms**.
+- **Unit, Integration & Audit Regressions (`just verify`):** `72` Vitest tests (`65` core + `7` CLI/MCP) covering reflow, multi-column, bordered/borderless/split tables, header currency flips, minority scanned annexes, stamped scans, empty/degraded OCR fail-closed guards, OCR visual preservation, deterministic `f_<12hex>` SHA-256 finding IDs, `O(N log N)` LIS + Fenwick move alignment (including adjacent unnumbered clause swaps and single-move renumbered relocations), `protectedRegions`-over-`ignorePatterns` policy precedence (with real PDF page dimensions on `DOCX ↔ PDF`), accounting sign preservation, Unicode printable Redline PDF export (object-purged `--changed-only` + PARTIAL-page retention + Deletion Appendix), Markdown Departures Tables, XSS-safe offline HTML reports, `.pptx` diff + diagram-safe incremental slide deduplication, `.docx` Track Changes (`w:ins`/`w:del`/`w:moveFrom`/`w:moveTo`) + headers/footnotes/content controls, cross-format `.docx ↔ .pdf` (including scanned PDF OCR), batch/policy CLI, live Node CropBox `--ocr auto`, media/scan-aware `git-config`/`textconv`, paginated symlink-safe MCP (with `nonFullCoverage` reporting and password/tracked-changes parity), and strict occurrence scorer self-tests.
+- **4-Track Benchmark (`just bench-v1` → [`benchmarks/BENCHMARK.md`](benchmarks/BENCHMARK.md)):**
+  - **Track 1 — Controlled Reflow & Scan-Guard Suite (`16` directional/page-localised edits + scanned trap, OSS baselines):** `soupdiff v1.0` **100.0% F1** (`16/0/0`, `0` false-clean, `139 ms`) vs `pdftotext 26.12.0 + difflib` (`35.3%` F1, `40` FPs, `1` false-clean, `672 ms`), `PyMuPDF 2.2 + difflib` (`35.3%` F1, `40` FPs, `1` false-clean, `809 ms`), `JoshData/pdf-diff 0.9.3` (`21.2%` F1, `60` FPs, `1` false-clean, `448 ms`), and `vslavik/diff-pdf` (pixel-only with `--skip-identical`: flags `16/17` reflow pages red, `3,573 ms`).
+  - **Track 2 — Zero-Shot Unseen Contract Holdout ([Crosby–micro1 RedlineBench](https://huggingface.co/datasets/crosbylegal/RedlineBench), CC-BY-4.0, whole-token recall-only):** 3 unseen `13p–27p` attorney-negotiated contracts (`357` edited paragraphs, `1,339` per-occurrence independent OOXML `<w:ins>`/`<w:del>` anchors including short legal/financial modals & negations such as `not`, `may`, `must`, `no`, converted via LibreOffice with zero tuning): **91.1%–95.8% side-aware whole-token recall** (tying or beating `pdftotext` `90.8%–95.3%` and `PyMuPDF` `91.1%–95.3%` in `256–591 ms`, cutting `45` repeating headers/footers per 24p contract; `2.4×–10.6×` faster than `JoshData/pdf-diff`; vs `22–27` red pages in `diff-pdf --skip-identical`). *Note: Track 2 grades side-aware recall against OSS baselines only — precision on unlabelled wild prose and commercial tools (Draftable, Litera, Word Compare) are not benchmarked here.*
+  - **Track 3 — Unmodified Upstream Public PDFs:** `0` identity false positives on `IETF RFC 9114` (`57p`, `400 ms`), `Bitcoin Whitepaper` (`9p`, `68 ms`), `IRS W-9` (`6p`, `66 ms`), and `arXiv:1706.03762 v1 → v2` (`15p → 16p`, `186` findings, `674 ms` warm median).
+  - **Track 4 — Multi-Scale Curve (`100p → 1,000p` synthetic):** `100p` in **91 ms**, `500p` in **460 ms**, and **`1,000p` in 1.02 s** warm median (`4,000` margins suppressed, `4/4` buried edits, `0` FPs, process peak high-water RSS `896 MB`); `maxPages: 50` budget gate fails closed in **29 ms**.
 - **Out-of-Monorepo Packaging & Zero-Egress Browser E2E (`just smoke-pack`, `just e2e-browser`):** Installs packed `pnpm pack` tarballs outside the workspace and runs headless Chromium across PDF review triage, Visual Diff Onion-Skin/Flicker, `.pptx` Paper/Ink, `.docx ↔ .pdf`, standalone `.pptx` Deduplicator tab, and real client-side `tesseract.js` WASM OCR (`~1.9 s`) asserting **`0` external requests**, `0` console/page errors, and `0px` overflow at `1440×900` and `2560×1440`.
 
 *(Historical `v0.1` dev-corpus notes are archived in [`benchmarks/WHITEPAPER.md`](benchmarks/WHITEPAPER.md) and are not claimed as unseen comparative rankings.)*
@@ -58,7 +58,7 @@ soupdiff/
 ├─ packages/core/       @algosoup/soupdiff        Pure TS reflow, table, clause, semantic & SSIM diff engine
 ├─ packages/cli/        @algosoup/soupdiff-cli    Terminal CLI (`soupdiff`) + stdio MCP server (`--mcp`)
 ├─ packages/viewer/     @algosoup/soupdiff-viewer Embeddable React workbench (2-Up, Unified, Onion-Skin/Flicker, PPTX/DOCX, Triage, WASM OCR)
-├─ apps/labs-demo/      Self-contained labs.algosoup.ai/soupdiff preview (14 PDF/PPTX/DOCX pairs + PPTX Deduplicator + offline /ocr/)
+├─ apps/labs-demo/      Self-contained www.algosoup.ai/soupdiff preview (14 PDF/PPTX/DOCX pairs + PPTX Deduplicator + offline /ocr/)
 └─ benchmarks/          Reproducible strict v1.0 4-track suite (`benchmarks/bench-v1/`) & demo harness (`benchmarks/demo/`)
 ```
 
@@ -66,7 +66,7 @@ soupdiff/
 
 ```bash
 pnpm install
-just verify            # builds all 4 packages, typechecks, runs all 67 tests
+just verify            # builds all 4 packages, typechecks, runs all 72 tests
 just bench-v1          # runs 4-track strict benchmark (rivals + RedlineBench + public PDFs + 1,000p curve)
 just smoke-pack        # installs packed npm tarballs outside the monorepo
 just e2e-browser       # runs headless Chromium zero-egress + multi-format + live WASM OCR E2E
@@ -132,6 +132,10 @@ const redlineBytes = await exportRedlinePdf(docB, report, { changedPagesOnly: tr
 - **PageGeometry:** Checkpoint 1 — top-left-origin PDF points (`TextRun`, `VectorSegment`, `ExtractedImageRegion` + 16×16 luma grid) emitted by `PdfJsExtractor` or local browser WASM OCR.
 - **LogicalDocument:** Checkpoint 2 — margin-filtered, column-ordered, stitched `ParagraphBlock` and `TableBlock` graph carrying exact character-to-PDF-rect `TextSpanRef` maps.
 - **PdfRedlineReport:** Final deterministic redline contract shared verbatim across library, CLI, MCP, Redline PDF exporter, and browser viewer.
+
+## Own It Inside Your Stack
+
+The `soupdiff` engine is Apache-2.0 and free forever. If your team doesn't want another standalone browser tab or recurring per-seat document-comparison licences, [Algosoup](https://www.algosoup.ai/soupdiff) wires `soupdiff` natively into the systems you already run — **Dynamics 365, SharePoint, Salesforce, your ERP, or internal platforms** — with a bespoke UI inside your own cloud. Built once, zero per-seat rent, 100% yours.
 
 ## License
 

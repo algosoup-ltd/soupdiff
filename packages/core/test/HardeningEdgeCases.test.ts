@@ -389,4 +389,174 @@ describe("Hardening Edge Classes — Regression Guards", () => {
     expect(rep.findings.some((f) => f.category === "MODAL_NEGATION" && f.severity === "HIGH")).toBe(true);
     expect(rep.findings.some((f) => f.category === "NUMERIC_EDIT" && f.severity === "HIGH")).toBe(true);
   });
+
+  it("detects swapped adjacent unnumbered clauses via LIS without misclassifying stationary clauses", async () => {
+    const p1 = "Order of Precedence governs every schedule and statement of work attached hereto.";
+    const p2 = "First priority shall be given to the Master Services Agreement executed by both parties.";
+    const p3 = "Second priority shall be given to the applicable Order Form signed by authorised officers.";
+    const p4 = "Third priority shall be given to the standard data processing addendum referenced online.";
+
+    const pdfA = await buildLinesPdf([
+      {
+        lines: [
+          { x: 54, y: 760, text: p1 },
+          { x: 54, y: 700, text: p2 },
+          { x: 54, y: 640, text: p3 },
+          { x: 54, y: 580, text: p4 },
+        ],
+      },
+    ]);
+    // Swap adjacent unnumbered paragraphs p2 and p3 (each has only 1 inversion).
+    const pdfB = await buildLinesPdf([
+      {
+        lines: [
+          { x: 54, y: 760, text: p1 },
+          { x: 54, y: 700, text: p3 },
+          { x: 54, y: 640, text: p2 },
+          { x: 54, y: 580, text: p4 },
+        ],
+      },
+    ]);
+
+    const rep = await comparePdfs(pdfA, pdfB);
+    expect(rep.status).toBe("OK");
+    expect(rep.summary.movedClauses).toBe(1);
+    expect(rep.findings).toHaveLength(1);
+    expect(rep.findings[0]!.operation).toBe("MOVE");
+  });
+
+  it("never allows policy ignorePatterns to erase an edit intersecting a protectedRegion", async () => {
+    const pdfA = await buildLinesPdf([
+      {
+        lines: [
+          { x: 54, y: 760, text: "Draft notice: payment terms are 30 days from receipt." },
+          { x: 54, y: 200, text: "Draft notice: maximum liability cap equals GBP 100,000." },
+        ],
+      },
+    ]);
+    const pdfB = await buildLinesPdf([
+      {
+        lines: [
+          { x: 54, y: 760, text: "Draft notice: payment terms are 45 days from receipt." },
+          { x: 54, y: 200, text: "Draft notice: maximum liability cap equals GBP 50,000." },
+        ],
+      },
+    ]);
+
+    // y=200 from bottom on 842pt page -> top-down y ~= 642 -> normalized y ~= 0.76 (inside [0.65, 0.90]).
+    // Broad ignorePattern matches both edits, but protectedRegion on the lower zone must preserve & escalate it.
+    const rep = await comparePdfs(pdfA, pdfB, {
+      policy: {
+        schemaVersion: "1.0",
+        ignorePatterns: ["30|45|100,000|50,000"],
+        protectedRegions: [
+          {
+            label: "Liability Clause Zone",
+            pages: [1],
+            rectNorm: [0, 0.65, 1, 0.9],
+            severity: "HIGH",
+          },
+        ],
+      },
+    });
+
+    expect(rep.status).toBe("OK");
+    expect(rep.findings).toHaveLength(1);
+    expect(rep.findings[0]!.severity).toBe("HIGH");
+    expect(rep.findings[0]!.afterText).toContain("50,000");
+  });
+
+  it("emits a single MOVE (not two) when one clause is relocated and renumbered above an unchanged neighbour", async () => {
+    const c1 = "1.1 Confidentiality obligations bind both parties for five years following termination.";
+    const c2a = "2.1 Payment shall be settled in pounds sterling within thirty calendar days of invoice.";
+    const c2b = "1.0 Payment shall be settled in pounds sterling within thirty calendar days of invoice.";
+
+    const pdfA = await buildLinesPdf([
+      {
+        lines: [
+          { x: 54, y: 760, text: c1 },
+          { x: 54, y: 700, text: c2a },
+        ],
+      },
+    ]);
+    const pdfB = await buildLinesPdf([
+      {
+        lines: [
+          { x: 54, y: 760, text: c2b },
+          { x: 54, y: 700, text: c1 },
+        ],
+      },
+    ]);
+
+    const rep = await comparePdfs(pdfA, pdfB);
+    expect(rep.status).toBe("OK");
+    const moves = rep.findings.filter((f) => f.operation === "MOVE");
+    expect(moves).toHaveLength(1);
+    expect(moves[0]!.title).toContain("2.1");
+    expect(moves[0]!.title).toContain("1.0");
+  });
+
+  it("preserves DOCX w:moveFrom and w:moveTo tracked moves in accept/reject modes and uses real US Letter PDF dimensions in DOCX<->PDF policy checks", async () => {
+    const { strToU8, zipSync } = await import("fflate");
+    const { extractDocxLogicalDocument, compareDocuments } = await import("../src/index.js");
+
+    const movedDocx = zipSync({
+      "word/document.xml": strToU8(`<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:moveFrom w:id="1"><w:r><w:t>Old moved clause text in original slot.</w:t></w:r></w:moveFrom></w:p>
+    <w:p><w:r><w:t>Stationary agreement terms remain unchanged here.</w:t></w:r></w:p>
+    <w:p><w:moveTo w:id="2"><w:r><w:t>Relocated clause text in destination slot.</w:t></w:r></w:moveTo></w:p>
+  </w:body>
+</w:document>`),
+    });
+
+    const accepted = extractDocxLogicalDocument(movedDocx, { trackedChangesMode: "accept" });
+    const rejected = extractDocxLogicalDocument(movedDocx, { trackedChangesMode: "reject" });
+    expect(accepted.blocks.map((b) => (b.kind === "paragraph" ? b.text : "")).join(" ")).toContain(
+      "Relocated clause text",
+    );
+    expect(accepted.blocks.map((b) => (b.kind === "paragraph" ? b.text : "")).join(" ")).not.toContain(
+      "Old moved clause text",
+    );
+    expect(rejected.blocks.map((b) => (b.kind === "paragraph" ? b.text : "")).join(" ")).toContain(
+      "Old moved clause text",
+    );
+    expect(rejected.blocks.map((b) => (b.kind === "paragraph" ? b.text : "")).join(" ")).not.toContain(
+      "Relocated clause text",
+    );
+
+    // Build a US Letter (612 x 792) PDF with an inserted line near y = 720 from top (pdf y = 72 from bottom) -> 90.9% of 792pt (vs 85.5% of synthetic 842pt).
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    const page = doc.addPage([612, 792]);
+    page.drawText("Stationary agreement terms remain unchanged here.", { x: 54, y: 720, size: 11, font });
+    page.drawText("Footer warranty cap GBP 25,000 applies immediately.", { x: 54, y: 72, size: 11, font });
+    const usLetterPdf = await doc.save();
+
+    const baseDocx = zipSync({
+      "word/document.xml": strToU8(`<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:r><w:t>Stationary agreement terms remain unchanged here.</w:t></w:r></w:p>
+  </w:body>
+</w:document>`),
+    });
+
+    const crossRep = await compareDocuments(baseDocx, usLetterPdf, {
+      policy: {
+        schemaVersion: "1.0",
+        ignorePatterns: ["25,000"],
+        protectedRegions: [
+          {
+            label: "US Letter Footer Band",
+            pages: [1],
+            rectNorm: [0, 0.89, 1, 0.96],
+            severity: "HIGH",
+          },
+        ],
+      },
+    });
+    expect(crossRep.findings.some((f) => f.afterText?.includes("25,000") && f.severity === "HIGH")).toBe(true);
+  });
 });

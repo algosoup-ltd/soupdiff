@@ -1,29 +1,25 @@
 # Benchmarks
 
-Reproducible evaluation suites measuring **`soupdiff`** on ground-truth Precision, Recall, F1, HIGH-risk semantic triage, latency scaling (`1p → 100p`), identity invariance, and head-to-head OSS parity.
+Reproducible evaluation suites measuring **`soupdiff`** on controlled reflow/table/safety regressions, unseen attorney-negotiated holdouts, unmodified public PDF identity checks, and `100p → 1,000p` latency scaling.
 
 ## Layout
 
-- **`benchmarks/demo/`** — 11-pair interactive demo suite (`55` hand-authored edits + scanned guard). Run via `just eval`.
-- **`benchmarks/whitepaper/`** — 24-archetype, `321`-edit, `391`-page multi-producer corpus (`pdf-lib`, Headless Chrome Skia, LibreOffice Writer, PyMuPDF Story) + 7-engine OSS evaluator (`mli55/pdfdelta`, `JoshData/pdf-diff`, `ssibb/PDF-Diff-Viewer`, `kdyy88/diff`, `jamesmontemagno/pdf-diff`, `vslavik/diff-pdf`).
+- **`benchmarks/bench-v1/`** *(active v1.0 suite → [`BENCHMARK.md`](./BENCHMARK.md))* — 4-track evaluation (`just bench-v1`):
+  1. Controlled multi-format & 4-pair head-to-head OSS suite (`16` directional/page-localised edits + scanned-PDF abstention trap).
+  2. Zero-shot holdout on 3 unseen `Crosby–micro1 RedlineBench` contracts (`s1`–`s3`, converted via LibreOffice) measuring **side-aware recall only** (including short legal/financial tokens such as `not`, `may`, `must`, `no`).
+  3. Identity invariance on 4 untouched public wild PDFs (`RFC 9114`, `Bitcoin Whitepaper`, `IRS W-9`, `arXiv:1706.03762`) plus warm timings on `arXiv:1706.03762 v1 → v2`.
+  4. Synthetic scale curve (`100p`, `500p`, `1,000p`) and hard `maxPages` budget gate.
+- **`benchmarks/demo/`** — 11-pair local demo regression suite (`55` hand-authored edits + scanned guard). Run via `just eval`.
+- **`benchmarks/whitepaper/`** *(archived `v0.1` dev corpus → [`WHITEPAPER.md`](./WHITEPAPER.md))* — Historical development corpus withdrawn from external comparative claims.
 
 ## Reproducing Locally
 
 ```bash
-# 1. Fast 11-pair ground-truth Precision / Recall / F1 check (~300ms)
+# Active v1.0 4-track benchmark (writes benchmarks/BENCHMARK.md + latest_report.json)
+just bench-v1
+
+# Fast 11-pair local demo regression check
 just eval
-
-# 2. Full 24-archetype, 321-edit, 4-producer whitepaper suite (~1s after corpus generation)
-# Optional env vars: SOUPDIFF_CHROME_BIN, SOUPDIFF_SOFFICE_BIN, SOUPDIFF_PYTHON_BIN
-just bench-whitepaper
-
-# 3. Optional: run the 6 external OSS rivals and score all 7 engines head-to-head
-SOUPDIFF_RIVALS_DIR=/path/to/rivals python3 benchmarks/whitepaper/runRivals.py \
-  benchmarks/whitepaper/corpus benchmarks/whitepaper/results/oss_rivals.json
-SOUPDIFF_JM_DIR=/path/to/jamesmontemagno-pdf-diff pnpm exec tsx benchmarks/whitepaper/runJamesMontemagno.ts
-pnpm exec tsx benchmarks/whitepaper/runWhitepaperBench.ts \
-  benchmarks/whitepaper/results/oss_rivals.json \
-  benchmarks/whitepaper/results/jamesmontemagno_whitepaper.json
 ```
 
-Generated PDFs (`benchmarks/whitepaper/corpus/`) and result JSONs (`benchmarks/whitepaper/results/`) are gitignored so the repository stays lean while remaining 100% deterministic to regenerate.
+Generated corpora and local rival artifacts are gitignored where applicable so the repository stays lean and deterministic to regenerate.

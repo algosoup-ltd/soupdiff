@@ -48,6 +48,6 @@ export default defineConfig({
 
 ## Links
 
-- Live browser playground & docs: https://www.algosoup.ai/soupdiff
+- Live zero-upload playground & stack integration (Dynamics, SharePoint, ERP, internal platforms): https://www.algosoup.ai/soupdiff
 - Source & benchmarks: https://github.com/algosoup-ltd/soupdiff
 - License: Apache-2.0 (Copyright 2026 Algosoup Ltd)

@@ -50,6 +50,7 @@ async function pdfToLogicalDocument(
   options: CompareOptions & { extractor?: PdfExtractor },
 ): Promise<{
   doc: LogicalDocument;
+  pageDims: Array<{ pageIndex: number; width: number; height: number }>;
   coverage: PageCoverageRecord[];
   issues: DocumentRedlineReport["readabilityIssues"];
   allUnreadable: boolean;
@@ -133,6 +134,11 @@ async function pdfToLogicalDocument(
       blocks: [...paras, ...stitchedTables],
       ignoredPaginationNoiseItems: filtered.ignoredPaginationNoiseItems,
     },
+    pageDims: geom.pages.map((p) => ({
+      pageIndex: p.pageIndex,
+      width: p.width,
+      height: p.height,
+    })),
     coverage: adjustedCoverage,
     issues: extraIssues,
     allUnreadable: cov.allUnreadable,
@@ -149,6 +155,8 @@ function compareLogicalDocuments(
     formatB: DocumentFormat;
     coverageA: PageCoverageRecord[];
     coverageB: PageCoverageRecord[];
+    pageDimsA?: Array<{ pageIndex: number; width: number; height: number }>;
+    pageDimsB?: Array<{ pageIndex: number; width: number; height: number }>;
     issues: DocumentRedlineReport["readabilityIssues"];
     startedAt: number;
     options: CompareOptions;
@@ -164,20 +172,24 @@ function compareLogicalDocuments(
     renumberedClauses,
   } = diffParagraphBlocks(parasA, parasB, meta.options.policy);
 
-  const synthPagesA = Array.from({ length: docA.pagesCount }, (_, i) => ({
-    pageIndex: i,
-    width: 595,
-    height: 842,
-  }));
-  const synthPagesB = Array.from({ length: docB.pagesCount }, (_, i) => ({
-    pageIndex: i,
-    width: 595,
-    height: 842,
-  }));
+  const pagesAForPolicy =
+    meta.pageDimsA ??
+    Array.from({ length: docA.pagesCount }, (_, i) => ({
+      pageIndex: i,
+      width: 595,
+      height: 842,
+    }));
+  const pagesBForPolicy =
+    meta.pageDimsB ??
+    Array.from({ length: docB.pagesCount }, (_, i) => ({
+      pageIndex: i,
+      width: 595,
+      height: 842,
+    }));
   const filteredCombined = applyPolicyFilters(
     [...tableFindings, ...paraFindings],
-    synthPagesA,
-    synthPagesB,
+    pagesAForPolicy,
+    pagesBForPolicy,
     meta.options.policy,
   );
 
@@ -391,8 +403,10 @@ export async function compareDocuments(
     try {
       let docA: LogicalDocument;
       let covA: PageCoverageRecord[];
+      let pageDimsA: Array<{ pageIndex: number; width: number; height: number }> | undefined;
       let docB: LogicalDocument;
       let covB: PageCoverageRecord[];
+      let pageDimsB: Array<{ pageIndex: number; width: number; height: number }> | undefined;
       const issues: DocumentRedlineReport["readabilityIssues"] = [];
 
       if (formatA === "docx") {
@@ -451,6 +465,7 @@ export async function compareDocuments(
           });
         }
         docA = res.doc;
+        pageDimsA = res.pageDims;
         covA = res.coverage;
         issues.push(...res.issues);
       }
@@ -511,6 +526,7 @@ export async function compareDocuments(
           });
         }
         docB = res.doc;
+        pageDimsB = res.pageDims;
         covB = res.coverage;
         issues.push(...res.issues);
       }
@@ -522,6 +538,8 @@ export async function compareDocuments(
         formatB,
         coverageA: covA,
         coverageB: covB,
+        pageDimsA,
+        pageDimsB,
         issues,
         startedAt,
         options,

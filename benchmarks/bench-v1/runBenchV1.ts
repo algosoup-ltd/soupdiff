@@ -760,7 +760,7 @@ async function main() {
         ? [
             "## Track 2 — Zero-Shot Real Attorney Holdout (`Crosby–micro1 RedlineBench`, CC-BY-4.0)",
             "",
-            "Unseen real attorney-negotiated SaaS & Professional Services Word contracts (`huggingface.co/datasets/crosbylegal/RedlineBench`) converted cleanly via LibreOffice with **zero per-corpus tuning**. Ground-truth edit anchors are extracted per-occurrence directly from upstream OOXML `<w:ins>` / `<w:del>` Track Changes and scored with **side-aware localized matching** (`DEL` must match inside a single finding/hunk's `beforeText`; `INS` inside `afterText`; 1-to-1 occurrence consumption).",
+            "Unseen real attorney-negotiated SaaS & Professional Services Word contracts (`huggingface.co/datasets/crosbylegal/RedlineBench`) converted cleanly via LibreOffice with **zero per-corpus tuning**. Ground-truth edit anchors are extracted per-occurrence directly from upstream OOXML `<w:ins>` / `<w:del>` Track Changes (including short legal/financial modals & negations such as `not`, `may`, `must`, `no`, and currency codes) and scored with **side-aware localized matching** (`DEL` must match inside a single finding/hunk's `beforeText`; `INS` inside `afterText`; 1-to-1 occurrence consumption). *Scope note: Track 2 grades side-aware recall against open-source baselines only (precision/FP on unlabelled wild prose and commercial tools such as Draftable, Litera, or Word Compare are not graded here).*",
             "",
             "| Scenario | Pages | Attorney Edited Paras (Side-Aware Anchors) | `soupdiff v1.0` Side-Aware Recall (Findings · Margins · Time) | `pdftotext` | `PyMuPDF` | `JoshData/pdf-diff` | `diff-pdf` |",
             "|---|---|---:|---|---|---|---|---|",

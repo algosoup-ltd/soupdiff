@@ -183,7 +183,7 @@ def run_vslavik_diff_pdf(pdf_a: str, pdf_b: str):
     try:
         out_pdf = os.path.join(tmp, "out.pdf")
         proc = subprocess.run(
-            [bin_path, "--output-diff=" + out_pdf, "--mark-differences", pdf_a, pdf_b],
+            [bin_path, "--skip-identical", "--output-diff=" + out_pdf, "--mark-differences", pdf_a, pdf_b],
             capture_output=True,
             text=True,
         )
@@ -195,7 +195,12 @@ def run_vslavik_diff_pdf(pdf_a: str, pdf_b: str):
                 diff_pages = len(d)
                 d.close()
             except Exception:
-                diff_pages = -1
+                try:
+                    info = subprocess.check_output(["pdfinfo", out_pdf], text=True, stderr=subprocess.DEVNULL)
+                    m = re.search(r"^Pages:\s+(\d+)", info, re.M)
+                    diff_pages = int(m.group(1)) if m else -1
+                except Exception:
+                    diff_pages = -1
         return {
             "available": True,
             "status": "OK",
