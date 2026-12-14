@@ -44,6 +44,6 @@ const redlineBytes = await exportRedlinePdf(docB, report, {
 
 ## Links
 
-- Live browser playground & docs: https://www.algosoup.ai/soupdiff
+- Live zero-upload playground & stack integration (Dynamics, SharePoint, ERP, internal platforms): https://www.algosoup.ai/soupdiff
 - Source, benchmarks & CLI/MCP/viewer packages: https://github.com/algosoup-ltd/soupdiff
 - License: Apache-2.0 (Copyright 2026 Algosoup Ltd)

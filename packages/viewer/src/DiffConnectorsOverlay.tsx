@@ -135,7 +135,7 @@ export function DiffConnectorsOverlay({
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
 
   useEffect(() => {
-    if (!visible || !report || report.status !== "OK") {
+    if (!visible || !report || (report.status !== "OK" && report.status !== "PARTIAL")) {
       setConnectors([]);
       return;
     }

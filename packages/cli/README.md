@@ -29,7 +29,7 @@ Exit codes: `0` clean / below `--fail-on-high`, `1` diffs or policy violations, 
 
 ## MCP Server (Claude · Cursor · Antigravity)
 
-Exposes `compare_pdfs`, `get_findings` (cursor-paginated), `export_redline_pdf`, `export_departures_report`, and `dedup_pptx` over local stdio with symlink-safe `--allow-dir` path confinement:
+Exposes `compare_pdfs` (including `nonFullCoverage` per-page flags, `passwordA`/`passwordB`, `docxTrackedChangesMode`, and `collapseDuplicateSlides`), `get_findings` (cursor-paginated), `export_redline_pdf`, `export_departures_report`, and `dedup_pptx` over local stdio with symlink-safe `--allow-dir` path confinement:
 
 ```json
 {
@@ -44,6 +44,6 @@ Exposes `compare_pdfs`, `get_findings` (cursor-paginated), `export_redline_pdf`,
 
 ## Links
 
-- Live browser playground & docs: https://www.algosoup.ai/soupdiff
+- Live zero-upload playground & stack integration (Dynamics, SharePoint, ERP, internal platforms): https://www.algosoup.ai/soupdiff
 - Source & benchmarks: https://github.com/algosoup-ltd/soupdiff
 - License: Apache-2.0 (Copyright 2026 Algosoup Ltd)

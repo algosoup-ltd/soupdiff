@@ -119,11 +119,16 @@ describe("I3 & Wave 2 — CLI Exit Codes, Policy/Batch/CSV, Paginated MCP & Path
       expect(names).toContain("compare_pdfs");
       expect(names).toContain("get_findings");
       expect(names).toContain("export_redline_pdf");
+      const compareTool = listed.tools.find((t) => t.name === "compare_pdfs");
+      const compareProps = (compareTool?.inputSchema as { properties?: Record<string, unknown> })?.properties ?? {};
+      expect(compareProps).toHaveProperty("passwordA");
+      expect(compareProps).toHaveProperty("docxTrackedChangesMode");
+      expect(compareProps).toHaveProperty("collapseDuplicateSlides");
 
       const rateA = resolve(samplesDir, "rate-card-v1.pdf");
       const rateB = resolve(samplesDir, "rate-card-v2.pdf");
 
-      // Default call omits heavy geometry boxes and returns compact handle + pagination metadata
+      // Default call omits heavy geometry boxes and returns compact handle + pagination metadata + nonFullCoverage
       const compactCall = await client.callTool({
         name: "compare_pdfs",
         arguments: { pathA: rateA, pathB: rateB, limit: 2 },
@@ -134,12 +139,30 @@ describe("I3 & Wave 2 — CLI Exit Codes, Policy/Batch/CSV, Paginated MCP & Path
         reportId: string;
         hasMore: boolean;
         nextCursor: number | null;
+        nonFullCoverage: Array<{ side: string; page: number; status: string }>;
         findings: Array<Record<string, unknown>>;
         summary: PdfRedlineReport["summary"];
       };
       expect(compactJson.reportId).toMatch(/^rpt_[0-9a-f]{12}$/);
+      expect(compactJson.nonFullCoverage).toEqual([]);
       expect(compactJson.findings).toHaveLength(2);
       expect(compactJson.findings[0]).not.toHaveProperty("boxesB");
+
+      // Scanned PDF call reports nonFullCoverage records explicitly alongside UNREADABLE status
+      const scanCall = await client.callTool({
+        name: "compare_pdfs",
+        arguments: {
+          pathA: resolve(samplesDir, "scanned-exhibit-v1.pdf"),
+          pathB: resolve(samplesDir, "scanned-exhibit-v2.pdf"),
+        },
+      });
+      const scanJson = JSON.parse((scanCall.content as Array<{ text: string }>)[0]!.text) as {
+        status: string;
+        nonFullCoverage: Array<{ side: string; page: number; status: string }>;
+      };
+      expect(scanJson.status).toBe("UNREADABLE");
+      expect(scanJson.nonFullCoverage.length).toBeGreaterThan(0);
+      expect(scanJson.nonFullCoverage.every((c) => c.status === "UNREADABLE")).toBe(true);
 
       // Paginate via get_findings with includeGeometry: true and verify full parity with library
       const libReport = await comparePdfs(

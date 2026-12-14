@@ -39,13 +39,13 @@ function extractWordRunText(nodes: OrderedXmlNode[], mode: "accept" | "reject"):
     }
     const tag = getTagName(n);
     if (!tag) continue;
-    if (tag === "w:del") {
+    if (tag === "w:del" || tag === "w:moveFrom") {
       if (mode === "reject") {
         out += extractWordRunText(getChildren(n, tag), mode);
       }
       continue;
     }
-    if (tag === "w:ins") {
+    if (tag === "w:ins" || tag === "w:moveTo") {
       if (mode === "accept") {
         out += extractWordRunText(getChildren(n, tag), mode);
       }

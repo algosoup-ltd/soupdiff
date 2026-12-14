@@ -94,7 +94,18 @@ def extract_anchors(docx_path):
         edited_paras += 1
         for kind, items in (("DEL", dels), ("INS", inss)):
             for txt in items:
-                tokens = [tok for tok in re.findall(r"[A-Za-z0-9$£€%.,'-]+", txt) if len(re.sub(r"[^A-Za-z0-9]", "", tok)) >= 5 or re.search(r"\\d", tok)]
+                # Include high-stakes short legal/financial modals & negations alongside >=5-char/numeric tokens
+                # so standalone "not", "may", "must", or currency edits are never silently excluded from recall.
+                short_critical = {"not", "no", "nor", "may", "must", "only", "all", "any", "sole", "void", "cap", "net", "usd", "gbp", "eur", "jpy", "chf", "bps", "days", "term"}
+                tokens = [
+                    tok
+                    for tok in re.findall(r"[A-Za-z0-9$£€%.,'-]+", txt)
+                    if (
+                        len(re.sub(r"[^A-Za-z0-9]", "", tok)) >= 5
+                        or re.search(r"\\d", tok)
+                        or re.sub(r"[^A-Za-z]", "", tok).lower() in short_critical
+                    )
+                ]
                 if not tokens:
                     continue
                 phrase = " ".join(tokens[:4])
@@ -110,42 +121,64 @@ for item in req:
 print(json.dumps(out))
 `;
 
+function tokenizeAnchorBag(text: string): Map<string, number> {
+  const bag = new Map<string, number>();
+  const matches = text.toLowerCase().match(/[a-z0-9$£€%.,'-]+/g) ?? [];
+  for (const raw of matches) {
+    const cleaned = raw.replace(/^[.,'-]+|[.,'-]+$/g, "");
+    if (!cleaned) continue;
+    bag.set(cleaned, (bag.get(cleaned) ?? 0) + 1);
+  }
+  return bag;
+}
+
 /**
- * Astra #5: Side-aware localized anchor matching — each attorney `DEL` anchor must match
- * inside a single finding/hunk's `beforeText` (or DELETE title), and each `INS` anchor must
- * match inside a single finding/hunk's `afterText` (or INSERT title), with 1-to-1 consumption
- * per occurrence so unrelated insertions can never earn credit for a missed deletion.
+ * Side-aware localized whole-token anchor matching — each attorney `DEL` anchor must match
+ * whole normalized tokens inside a single finding/hunk's `beforeText` (or DELETE title),
+ * and each `INS` anchor inside `afterText` (or INSERT title), with 1-to-1 token consumption
+ * so short tokens like "no" never match substrings like "notice" and repeated occurrences
+ * require repeated changed findings.
  */
 function matchAnchorsSideAware(
   anchors: Array<{ kind: string; phrase: string; tokens: string[] }>,
   items: Array<{ before: string; after: string }>,
 ): number {
   const remaining = items.map((it) => ({
-    before: it.before.toLowerCase(),
-    after: it.after.toLowerCase(),
+    before: tokenizeAnchorBag(it.before),
+    after: tokenizeAnchorBag(it.after),
   }));
   let matched = 0;
 
   for (const a of anchors) {
-    const req = Math.ceil(a.tokens.length * 0.75);
+    const normTokens = a.tokens
+      .map((t) => t.toLowerCase().replace(/^[.,'-]+|[.,'-]+$/g, ""))
+      .filter(Boolean);
+    if (normTokens.length === 0) continue;
+    const req = Math.ceil(normTokens.length * 0.75);
+    const field = a.kind === "DEL" ? "before" : "after";
+
     const hitIdx = remaining.findIndex((it) => {
-      const target = a.kind === "DEL" ? it.before : it.after;
-      if (!target) return false;
-      const hits = a.tokens.filter((t) => target.includes(t)).length;
+      const bag = it[field];
+      if (bag.size === 0) return false;
+      const needed = new Map<string, number>();
+      let hits = 0;
+      for (const tok of normTokens) {
+        const used = needed.get(tok) ?? 0;
+        if ((bag.get(tok) ?? 0) > used) {
+          hits += 1;
+          needed.set(tok, used + 1);
+        }
+      }
       return hits >= req;
     });
     if (hitIdx !== -1) {
       matched += 1;
-      // Consume matched tokens from that localized hunk/finding so repeated occurrences require repeated findings/occurrences.
-      const field = a.kind === "DEL" ? "before" : "after";
-      let updated = remaining[hitIdx]![field];
-      for (const tok of a.tokens) {
-        const pos = updated.indexOf(tok);
-        if (pos !== -1) {
-          updated = `${updated.slice(0, pos)} ${updated.slice(pos + tok.length)}`;
-        }
+      const bag = remaining[hitIdx]![field];
+      for (const tok of normTokens) {
+        const cur = bag.get(tok) ?? 0;
+        if (cur > 1) bag.set(tok, cur - 1);
+        else if (cur === 1) bag.delete(tok);
       }
-      remaining[hitIdx]![field] = updated;
     }
   }
   return matched;
@@ -220,10 +253,13 @@ export async function runRedlineBenchHoldout(
       const b2 = new Uint8Array(readFileSync(pair.pdfB));
       const rep = await comparePdfs(b1, b2);
       const gt = prepJson[pair.id]!;
-      const soupItems = rep.findings.map((f) => ({
-        before: f.beforeText ?? (f.operation === "DELETE" ? f.title : ""),
-        after: f.afterText ?? (f.operation === "INSERT" ? f.title : ""),
-      }));
+      // Exclude structural MOVE findings so unchanged relocated clause text cannot score INS/DEL recall.
+      const soupItems = rep.findings
+        .filter((f) => f.operation !== "MOVE")
+        .map((f) => ({
+          before: f.beforeText ?? (f.operation === "DELETE" ? f.title : ""),
+          after: f.afterText ?? (f.operation === "INSERT" ? f.title : ""),
+        }));
       const soupMatched = matchAnchorsSideAware(gt.anchors, soupItems);
 
       const rivalsOut: RedlineBenchDocResult["rivals"] = {};

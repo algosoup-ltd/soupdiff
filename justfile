@@ -31,7 +31,7 @@ smoke-pack: build
 e2e-browser: build
   node scripts/e2eZeroEgress.mjs
 
-# Start the self-contained local labs.algosoup.ai/soupdiff preview server
+# Start the self-contained local soupdiff preview server (www.algosoup.ai/soupdiff)
 dev port="4173":
   pnpm --filter @algosoup/soupdiff-labs-demo dev -- --port {{port}} --strictPort
 

@@ -52,6 +52,10 @@ const CompareArgsSchema = z.object({
   changedPagesOnly: z.boolean().optional().default(false),
   maxPages: z.number().int().positive().optional(),
   timeoutMs: z.number().positive().optional(),
+  passwordA: z.string().optional(),
+  passwordB: z.string().optional(),
+  docxTrackedChangesMode: z.enum(["accept", "reject"]).optional(),
+  collapseDuplicateSlides: z.boolean().optional(),
 });
 
 const GetFindingsArgsSchema = z.object({
@@ -225,6 +229,17 @@ export function createSoupDiffMcpServer(options: McpServerOptions = {}): Server 
             changedPagesOnly: { type: "boolean" },
             maxPages: { type: "integer" },
             timeoutMs: { type: "number" },
+            passwordA: { type: "string", description: "Optional password for encrypted PDF A." },
+            passwordB: { type: "string", description: "Optional password for encrypted PDF B." },
+            docxTrackedChangesMode: {
+              type: "string",
+              enum: ["accept", "reject"],
+              description: "How to resolve native Word Track Changes in .docx inputs (default accept).",
+            },
+            collapseDuplicateSlides: {
+              type: "boolean",
+              description: "Collapse incremental build-up duplicate slides in .pptx diffs (default false).",
+            },
           },
           required: ["pathA", "pathB"],
         },
@@ -317,6 +332,10 @@ export function createSoupDiffMcpServer(options: McpServerOptions = {}): Server 
         changedPagesOnly,
         maxPages,
         timeoutMs,
+        passwordA,
+        passwordB,
+        docxTrackedChangesMode,
+        collapseDuplicateSlides,
       } = parsed.data;
 
       try {
@@ -329,6 +348,12 @@ export function createSoupDiffMcpServer(options: McpServerOptions = {}): Server 
           ocrMode,
           ocrLang,
           ocrAdapter: ocrMode !== "off" ? createNodeOcrAdapter() : undefined,
+          passwords:
+            passwordA !== undefined || passwordB !== undefined
+              ? { a: passwordA, b: passwordB }
+              : undefined,
+          docxTrackedChangesMode,
+          collapseDuplicateSlides,
           limits:
             maxPages !== undefined || timeoutMs !== undefined
               ? { maxPages, timeoutMs }
@@ -347,21 +372,28 @@ export function createSoupDiffMcpServer(options: McpServerOptions = {}): Server 
         });
 
         let exportedRedlinePdfPath: string | undefined;
+        let exportWarning: string | undefined;
         if (outputPdfPath && (report.status === "OK" || report.status === "PARTIAL") && report.formatB === "pdf") {
           const safeOut = await resolveConfinedPath(outputPdfPath, allowDirs, true);
-          const redlineBytes = await exportRedlinePdf(bytesB, report, {
-            includeCoverSheet,
-            changedPagesOnly,
-            fileNameA: basename(safePathA),
-            fileNameB: basename(safePathB),
-          });
-          await writeConfinedFile(safeOut, redlineBytes);
-          exportedRedlinePdfPath = safeOut;
+          try {
+            const redlineBytes = await exportRedlinePdf(bytesB, report, {
+              includeCoverSheet,
+              changedPagesOnly,
+              fileNameA: basename(safePathA),
+              fileNameB: basename(safePathB),
+            });
+            await writeConfinedFile(safeOut, redlineBytes);
+            exportedRedlinePdfPath = safeOut;
+          } catch (exportErr) {
+            // Preserve the completed comparison handle/findings if inline PDF export fails (e.g. encrypted PDF B).
+            exportWarning = `Inline Redline PDF export failed: ${exportErr instanceof Error ? exportErr.message : String(exportErr)}`;
+          }
         }
 
         const filtered = filterBySeverity(report.findings, severityFilter);
 
         const slice = filtered.slice(0, limit).map((f) => projectFinding(f, includeGeometry));
+        const nonFullCoverage = report.coverage.filter((c) => c.status !== "FULL");
 
         return {
           content: [
@@ -378,12 +410,14 @@ export function createSoupDiffMcpServer(options: McpServerOptions = {}): Server 
                   formatB: report.formatB,
                   status: report.status,
                   readabilityIssues: report.readabilityIssues,
+                  nonFullCoverage,
                   summary: report.summary,
                   totalMatchingFindings: filtered.length,
                   hasMore: filtered.length > limit,
                   nextCursor: filtered.length > limit ? limit : null,
                   findings: slice,
                   ...(exportedRedlinePdfPath ? { exportedRedlinePdfPath } : {}),
+                  ...(exportWarning ? { exportWarning } : {}),
                 },
                 null,
                 2,

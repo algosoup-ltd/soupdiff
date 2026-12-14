@@ -56,6 +56,41 @@ function countPairInversionsFenwick(pairs: BlockPair[]): Int32Array {
   return counts;
 }
 
+/**
+ * Marks indices belonging to a Longest Increasing Subsequence (LIS) of `pairs[i].idxB`
+ * in O(N log N) time. Elements outside the LIS are the minimum set of relocated blocks
+ * required to explain the reordering — catching adjacent unnumbered swaps (1 inversion)
+ * without misclassifying stationary blocks crossed by moved clauses.
+ */
+function markLongestIncreasingSubsequence(pairs: BlockPair[]): Uint8Array {
+  const n = pairs.length;
+  const inLis = new Uint8Array(n);
+  if (n === 0) return inLis;
+
+  const tailIdx = new Int32Array(n);
+  const prevIdx = new Int32Array(n).fill(-1);
+  let len = 0;
+
+  for (let i = 0; i < n; i++) {
+    const val = pairs[i]!.idxB;
+    let lo = 0;
+    let hi = len;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (pairs[tailIdx[mid]!]!.idxB < val) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo > 0) prevIdx[i] = tailIdx[lo - 1]!;
+    tailIdx[lo] = i;
+    if (lo === len) len++;
+  }
+
+  for (let k = tailIdx[len - 1]!; k !== -1; k = prevIdx[k]!) {
+    inLis[k] = 1;
+  }
+  return inLis;
+}
+
 function seamAfterBlock(block: ParagraphBlock): SeamAnchor | undefined {
   const boxes = resolveSpansToPageBoxes(block.spans);
   const last = boxes[boxes.length - 1];
@@ -300,6 +335,10 @@ export function diffParagraphBlocks(
   );
   const movedSet = new Set<BlockPair>();
   const inversionCounts = countPairInversionsFenwick(substantivePairs);
+  // Apply mandatory renumbered-inversion moves first, then run LIS over the remaining pairs
+  // so relocating & renumbering one clause (e.g. 2.1 -> 1.0 above 1.1) never marks stationary
+  // neighbour 1.1 as a second move.
+  const remainingForLis: BlockPair[] = [];
   for (let i = 0; i < substantivePairs.length; i++) {
     const p = substantivePairs[i]!;
     const a = blocksA[p.idxA]!;
@@ -308,9 +347,16 @@ export function diffParagraphBlocks(
       a.headingPrefix !== undefined &&
       b.headingPrefix !== undefined &&
       a.headingPrefix.replace(/\.$/, "") !== b.headingPrefix.replace(/\.$/, "");
-    const inversions = inversionCounts[i]!;
-    if (inversions >= 2 || (prefixChanged && inversions >= 1)) {
+    if (prefixChanged && inversionCounts[i]! >= 1) {
       movedSet.add(p);
+    } else {
+      remainingForLis.push(p);
+    }
+  }
+  const inLis = markLongestIncreasingSubsequence(remainingForLis);
+  for (let i = 0; i < remainingForLis.length; i++) {
+    if (!inLis[i]) {
+      movedSet.add(remainingForLis[i]!);
     }
   }
 
